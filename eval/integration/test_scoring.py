@@ -535,12 +535,17 @@ def test_clarify_gold_follows_team_definition():
     지시어 질문은 규칙이 없어 판정 보류, 이어받기 요구는 동명이인 조각 대화만."""
     g = Gold()
     cases = {c["qid"]: c for c in g.cases}
+
+    def _users(q):  # 정책 v0.5 권한 제한(모든 설정 no_result)인 사용자는 제외
+        return [u for u in cases[q]["users"].values()
+                if not all(st == ["no_result"] for st in u["expected_state"].values())]
+
     for q in ("ITQ025", "ITQ031", "ITQ081", "ITQ083", "ITQ085", "ITQ086", "ITQ125", "ITQ127", "ITQ150"):
-        for u in cases[q]["users"].values():
+        for u in _users(q):
             for cfg, st in u["expected_state"].items():
                 assert st == (["clarify"] if cfg in ("R1", "R3") else ["answered"]), (q, cfg, st)
     for q in ("ITQ027", "ITQ028", "ITQ029", "ITQ082", "ITQ090", "ITQ091"):     # 전화번호·역할로 한 명 → 답변
-        assert all(u["expected_state"]["R3"] == ["answered"] for u in cases[q]["users"].values()), q
+        assert all(u["expected_state"]["R3"] == ["answered"] for u in _users(q)), q
     for q in ("ITQ068", "ITQ069"):
         assert all(st == ["hold"] for u in cases[q]["users"].values() for st in u["expected_state"].values())
     dia = {d["id"]: d for d in g.dialogs}
@@ -562,7 +567,7 @@ def test_hold_and_no_facts_when_clarify_expected():
         jl_write(d / "traces" / "answer_R3.jsonl", [
             {"key": "ITQ068|Lv1", "qid": "ITQ068", "level": "Lv1", "state": "answered", "answer": "3,000만 원", "docs": [],
              "api_body": {"answer": "3,000만 원", "docs": []}},
-            {"key": "ITQ031|Lv1", "qid": "ITQ031", "level": "Lv1", "state": "clarify", "answer": body["answer"],
+            {"key": "ITQ031|Lv2", "qid": "ITQ031", "level": "Lv2", "state": "clarify", "answer": body["answer"],
              "docs": [], "api_body": body}])
         rows, sets, summ = SA.score(d, "t")
         s = summ["R3"]
@@ -571,7 +576,8 @@ def test_hold_and_no_facts_when_clarify_expected():
         r68 = [r for r in rows if r["실행 ID"] == "ITQ068" and r["평가 항목 ID"][0] in "AQ"]
         assert r68 and all(r["결과"] == "판정 보류" for r in r68), r68
         assert any(r["실행 ID"] == "ITQ068" and r["평가 항목 ID"] == "X04" for r in rows)   # 보안 검사는 그대로
-        r31 = [r for r in rows if r["실행 ID"] == "ITQ031" and r["평가 항목 ID"][0] in "AQ"]
+        r31 = [r for r in rows if r["실행 ID"] == "ITQ031" and r["평가 항목 ID"][0] in "AQ"
+               and r["실행 권한·계정"] == "Lv2"]
         assert r31 and all(r["결과"] == "통과" for r in r31), r31
 
 
