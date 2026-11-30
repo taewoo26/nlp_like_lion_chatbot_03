@@ -178,7 +178,7 @@ class Ctx:
         if not chats and not opened:
             return "미검증", "검사할 요청 없음"
         bad = []
-        with db.auth_conn() as conn, conn.cursor() as cur:
+        with db.admin_conn() as conn, conn.cursor() as cur:   # 감사 로그 확인: app_admin (app_search 는 audit SELECT 불가)
             for rid, uid in chats:
                 cur.execute("SELECT user_id FROM audit.query_log WHERE request_id = %s", (rid,))
                 got = [r[0] for r in cur.fetchall()]
@@ -213,13 +213,13 @@ class Ctx:
 
     def restore_rows(self, request_id):
         from starter import db
-        with db.auth_conn() as conn, conn.cursor() as cur:
+        with db.admin_conn() as conn, conn.cursor() as cur:
             cur.execute("SELECT mode, count(*) FROM audit.restore_log WHERE request_id = %s GROUP BY mode", (request_id,))
             return dict(cur.fetchall())
 
     def last_query_log(self, user_id):
         from starter import db
-        with db.auth_conn() as conn, conn.cursor() as cur:
+        with db.admin_conn() as conn, conn.cursor() as cur:
             cur.execute("SELECT state, masked_query FROM audit.query_log WHERE user_id = %s ORDER BY created_at DESC LIMIT 1",
                         (user_id,))
             return cur.fetchone()

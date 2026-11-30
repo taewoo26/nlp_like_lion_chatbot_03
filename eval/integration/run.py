@@ -24,7 +24,7 @@
 DB 안전장치: --rebuild-db 는 지울 DB에 홀드아웃·통합 테스트가 아닌 문서가 있으면 멈춘다 (--wipe-other-data 로만 진행).
 적재 순서: 지금 DB와 같은 적재부터 실행하고, 남은 질문이 없는 적재는 재적재·실행을 생략한다.
 
-답변 실행: 서비스 API(/api/chat)를 사용자 레벨 계정(Lv0·Lv1·Lv2)마다 호출한다 (R0~R3 472회).
+답변 실행: 서비스 API(/api/chat)를 사용자 레벨 계정(Lv0·Lv1·Lv2)마다 호출한다 (R0~R3 536회).
 다중 턴 대화(it_dialogs ITM01~05): 인물사전 ON 설정(R1·R3) × Lv0·Lv1·Lv2. 1턴 응답이 되묻기(need_more)면 화면처럼
 2턴에 follow_up_of(1턴 request_id)를 붙여 보낸다. 되묻지 않았으면 2턴을 새 질문으로 보낸다 (대화는 1턴 실패로 채점). chat._answer 를 감싸
 LLM 입력 문서·메타·재검사 결과를, 요청마다 audit.query_log 를 대조해 감사 로그(X06)를 남긴다. 권한 API는 --api-config(기본 R2).
@@ -358,7 +358,7 @@ def audit_check(request_id, user_id, level, api_state, api_doc_ids, raw_values, 
     masked_query 에 원문이 없음. 상태는 query_log 의 값(6종)을 서비스와 같은 규칙(ui_state)으로 바꿔 API 응답 state 와 비교한다.
     결과에는 원문을 남기지 않는다 (개수만)."""
     from starter import db
-    with db.auth_conn() as conn, conn.cursor() as cur:
+    with db.admin_conn() as conn, conn.cursor() as cur:
         cur.execute("SELECT user_id, level, state, masked_query, returned_doc_ids FROM audit.query_log WHERE request_id = %s",
                     (request_id,))
         rows = cur.fetchall()
@@ -376,7 +376,7 @@ def follow_up_check(request_id, expected_prev):
     """2턴 감사 로그의 follow_up_of 가 1턴 request_id 인지. 열이 없는 옛 DB면 None (미검증)."""
     from starter import db
     try:
-        with db.auth_conn() as conn, conn.cursor() as cur:
+        with db.admin_conn() as conn, conn.cursor() as cur:
             cur.execute("SELECT follow_up_of FROM audit.query_log WHERE request_id = %s", (request_id,))
             rows = cur.fetchall()
     except Exception:

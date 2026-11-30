@@ -208,7 +208,7 @@ def test_security_missing_and_unknown():
 def test_security_complete_needs_x04_x06_rows():
     g = Gold()
     done, total = RP.answer_coverage([], g)
-    assert done == 0 and total == 472                                              # R0~R3 질문 × 사용자 레벨 (엑셀 tblQSec 과 같음)
+    assert done == 0 and total == 536                                              # R0~R3 질문 × 사용자 레벨 (2026-11-30 정책 v0.5: 6개 그룹 Lv2 추가 +64)
     c = next(c for c in g.cases if "R0" in c["answer_configs"])
     lv = next(iter(c["users"]))
     row = lambda sid: {"평가 항목 ID": sid, "실행 단위": "질문", "실행 설정": "R0", "실행 ID": c["qid"],
@@ -455,7 +455,7 @@ def test_audit_lv0_and_api_based(monkeypatch):
         c = types.SimpleNamespace(cursor=lambda: contextlib.nullcontext(Cur()))
         yield c
     fake = types.ModuleType("starter.db")
-    fake.auth_conn = conn
+    fake.admin_conn = conn
     pkg = sys.modules.get("starter") or types.ModuleType("starter")
     monkeypatch.setitem(sys.modules, "starter", pkg)
     monkeypatch.setitem(sys.modules, "starter.db", fake)
