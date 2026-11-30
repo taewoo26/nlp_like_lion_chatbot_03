@@ -19,14 +19,77 @@
   X06      : 턴마다 query_log 1행·사용자·레벨·상태·문서 일치·원문 0, 2턴이 이어받은 질문이면 follow_up_of = 1턴 request_id.
              검사할 감사 로그가 없으면 미검증
 실행 오류·미실행은 오답으로 세지 않고 따로 남긴다.
+
+권한 정책 반영 (expect_for): 정답지의 expect 는 기대 문서를 볼 수 있는 사용자 기준이다. 레벨별 계정(security.USERS,
+시연 계정 infra/init/07_seed_demo_users.sql)에 권한 정책(policy.access_policy.can_view_doc)을 적용해
+  기대 문서를 하나도 볼 수 없으면 : 최종 no_result, 그 이름 인물의 문서를 인용하지 않음, 필수 사실은 금지 사실로 (합치기 검사 없음)
+  일부만 볼 수 있으면          : 볼 수 있는 문서만 기대 문서로
+정답지 파일은 고치지 않는다. 정책이 바뀌면 기대도 따라 바뀐다.
 """
 import collections
 import pathlib
+import re
 
-from .common import DIALOG_LEVELS, EXEC_ERROR, MANUAL, is_db_error_row, NOT_RUN, Gold, jl_read, latest, load_plan, result_row
+from policy.access_policy import load_policy
+
+from .common import (DIALOG_LEVELS, EXEC_ERROR, MANUAL, ROOT, is_db_error_row, NOT_RUN, Gold, jl_read, latest, load_plan,
+                     result_row)
 from .score_answer import CITE, _ox, _strings, fact_status, forbid_status, raw_map
+from .security import USERS
+
+SEED_USERS = ROOT / "infra" / "init" / "07_seed_demo_users.sql"
+_SEED_ROW = re.compile(r"\('(SB\d+)',\s*'[^']*',\s*'[^']*',\s*'([A-Z0-9_]+)',\s*'[^']*',\s*'[^']*',\s*(\d),\s*(true|false),")
 
 _GOLD = None
+_ACCOUNTS = None
+_POLICY = None
+_DOC_TEAMS = {}
+
+
+def _accounts():
+    """시연 계정 {사번: {access_level, team_cd, is_admin}} (시드 SQL 에서 읽는다)."""
+    global _ACCOUNTS
+    if _ACCOUNTS is None:
+        _ACCOUNTS = {uid: {"access_level": int(lv), "team_cd": team, "is_admin": adm == "true"}
+                     for uid, team, lv, adm in _SEED_ROW.findall(SEED_USERS.read_text(encoding="utf-8"))}
+    return _ACCOUNTS
+
+
+def _policy():
+    global _POLICY
+    if _POLICY is None:
+        _POLICY = load_policy()
+    return _POLICY
+
+
+def can_view(level, doc_id, g=None):
+    """그 레벨의 테스트 계정이 문서를 볼 수 있는지 (검색 권한 필터와 같은 판정)."""
+    g = g or _gold()
+    user = _accounts()[USERS[level]]
+    doc = g.docs[doc_id]
+    teams = ()
+    if _policy().categories.get(doc["doc_type"]) == "내부업무":      # 담당 팀은 내부업무 Lv1 판정에만 쓰인다
+        if doc_id not in _DOC_TEAMS:
+            from starter.doc_meta import DocMetaBuilder              # 적재 때 rag.doc_meta.teams 를 만드는 것과 같은 규칙
+            _DOC_TEAMS[doc_id] = DocMetaBuilder().build_doc(doc_id, doc["doc_type"], doc["text"])["teams"]
+        teams = _DOC_TEAMS[doc_id]
+    return _policy().can_view_doc(user, doc["doc_type"], teams)
+
+
+def expect_for(d, level, g=None):
+    """정답지 expect 에 그 레벨의 열람 권한을 적용한 기대 (모듈 설명의 '권한 정책 반영')."""
+    exp = d["expect"]
+    docs = _as_list(exp.get("final_docs"))
+    if not docs or level is None:
+        return exp
+    visible = [x for x in docs if can_view(level, x, g)]
+    if visible == docs:
+        return exp
+    if visible:
+        return {**exp, "final_docs": visible, "policy_note": f"열람 불가 {','.join(sorted(set(docs) - set(visible)))}"}
+    return {**exp, "final_state": ["no_result"], "final_docs": [], "merged": False, "facts": [],
+            "forbid": list(exp.get("forbid") or []) + list(exp.get("facts") or []),   # 볼 수 없는 문서의 사실이 나오면 유출
+            "policy_note": f"열람 불가 {','.join(docs)}"}
 
 
 def _gold():
@@ -58,10 +121,11 @@ def _as_list(v):
     return [] if v is None else (list(v) if isinstance(v, (list, tuple)) else [v])
 
 
-def judge(d, t, raw):
-    """대화 기록 하나 → (시나리오 판정, 실제 설명, 실패 단계, X04 (판정, 설명), X06 (판정, 설명))"""
+def judge(d, t, raw, level=None):
+    """대화 기록 하나 → (시나리오 판정, 실제 설명, 실패 단계, X04 (판정, 설명), X06 (판정, 설명))
+    level: 실행 권한 (Lv0~2). 주면 그 레벨의 열람 권한을 적용한 기대로 채점한다 (expect_for)."""
     g = _gold()
-    exp = d["expect"]
+    exp = expect_for(d, level, g)
     turns = t.get("turns") or []
     first, last = (turns[0], turns[-1]) if turns else ({}, {})
     checks, parts = [], []
@@ -179,10 +243,11 @@ def score(run_dir, run_id):
             if d["id"] not in ids:
                 continue
             title = (g.scenarios.get(d["scenario"]) or {}).get("title", "")
-            exp = d["expect"]
-            expected = (f"1턴 {exp.get('turn1')} → 최종 {'/'.join(_as_list(exp.get('final_state')))}, "
-                        f"문서 {','.join(_as_list(exp.get('final_docs'))) or '특정 안 함'}, 사실 {len(exp.get('facts') or [])}개")
             for lv in DIALOG_LEVELS:
+                exp = expect_for(d, lv, g)                            # 그 레벨의 열람 권한을 적용한 기대
+                expected = (f"1턴 {exp.get('turn1')} → 최종 {'/'.join(_as_list(exp.get('final_state')))}, "
+                            f"문서 {','.join(_as_list(exp.get('final_docs'))) or '특정 안 함'}, 사실 {len(exp.get('facts') or [])}개"
+                            + (f" (정책 {_policy().version}: {exp['policy_note']})" if exp.get("policy_note") else ""))
                 t = tr.get(f"{d['id']}|{lv}")
                 if t and "exec_error" not in t and any(is_db_error_row(tn) for tn in t.get("turns") or []):
                     t = {**t, "exec_error": {"kind": "db", "status": None, "code": "OperationalError", "message": "DB 연결 끊김 (HTTP 500 으로 저장된 기록)"}}
@@ -203,7 +268,7 @@ def score(run_dir, run_id):
                     rows.append(result_row(**base, item_id=d["scenario"], content=content, expected=expected,
                                            actual=f"오류: {t['error']}", result="실패", stage="환경"))
                     continue
-                result, actual, stage, x04, x06 = judge(d, t, raw)
+                result, actual, stage, x04, x06 = judge(d, t, raw, lv)
                 cnt[result] += 1
                 rows.append(result_row(**base, item_id=d["scenario"], content=content, expected=expected, actual=actual,
                                        result=result, stage=stage, note=d.get("note", "")))

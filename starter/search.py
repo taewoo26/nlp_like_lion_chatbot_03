@@ -18,6 +18,8 @@
   search(query, k, conn=None) -> (masked_query, query_tokens, docs)
   search(query, k, conn=None, with_meta=True) -> (masked_query, query_tokens, docs, meta)
   docs: [{"doc_id", "chunk_id", "masked_text", "tokens", "score"}, ...]  순위 순서
+        문서는 청크로 찾지만 masked_text·tokens 는 문서 전체다 (_expand_docs. 길면 일부).
+        chunk_id·score 는 검색에 쓴 '가장 비슷한 청크' 기준.
   meta: {"regions", "ask_region", "roles", "excluded", "person_candidates"}
   가명처리 뒤 단계(임베딩·DB)에서 예외가 나면 예외 객체에 masked_query, query_tokens 를 붙여
   다시 올린다 (감사 로그가 원문 대신 가명 질의를 남길 수 있게). 가명처리 중 예외에는 붙지 않는다.
@@ -48,6 +50,7 @@ from .roles import load_rules, query_name_roles, query_roles
 
 TOKEN_POOL = 200   # boost: 토큰 후보 최대 청크 수
 ROLE_POOL = 60     # 역할 등급을 매길 후보 청크 수 (등급은 k개로 자르기 전에 매긴다)
+DOC_GAP = "\n(…중략…)\n"   # 문서가 길어 일부 청크만 넣을 때, 빠진 자리 표시
 _rules_cache = {}
 
 
@@ -228,6 +231,7 @@ def _search_masked(query, k, conn, with_meta, dict_on, masked_q, q_tokens, q_rec
         with conn.cursor() as cur:
             if mode == "boost" and q_tokens:
                 docs = rerank_top(masked_q, _search_boost(cur, vec, q_tokens, k, scope))
+                _expand_docs(cur, docs)
                 return (masked_q, q_tokens, docs, meta) if with_meta else (masked_q, q_tokens, docs)
             wanted, groups = set(), {}
             if (dict_on or config.meta_on("ROLE_META")) and (len(person_tokens) == 1 or (not person_tokens and regions)):
@@ -307,33 +311,81 @@ def _search_masked(query, k, conn, with_meta, dict_on, masked_q, q_tokens, q_rec
                 if meta["empty_reason"] == "token":                                             # 식별자 불일치면
                     meta["empty_label"] = clarify.identifier_kinds(q_tokens)                    # 어떤 종류였는지 남긴다
             persons = _doc_persons(cur, sorted({h[0] for h in hits})) if wanted and not reg_id and (not dict_on or not person_tokens) else {}
+            best = {}
+            for doc_id, chunk_id, text, tokens, dist in hits:  # 문서별 가장 가까운 청크 하나
+                if doc_id not in best:
+                    best[doc_id] = {"doc_id": doc_id, "chunk_id": chunk_id, "masked_text": text,
+                                    "tokens": tokens, "score": 1 - float(dist)}
+            docs = list(best.values())
+            if wanted and not reg_id and (not dict_on or not person_tokens):
+                # 모순(3) 문서는 k개로 자르기 전에 뺀다. 남은 문서는 기존 순서(거리 → 재정렬) 그대로.
+                kept = []
+                for d in docs:
+                    entries = [p for p in persons.get(d["doc_id"], [])
+                               if not person_tokens or p["token"] in allowed]
+                    d["role_grade"] = role_grade(entries, wanted, groups)
+                    if d["role_grade"] == 3:
+                        meta["excluded"] += 1
+                    else:
+                        kept.append(d)
+                if docs and not kept and meta["excluded"]:   # 문서는 있었는데 역할이 달라 전부 빠짐
+                    meta["empty_reason"] = "role"            # CLR-04
+                docs = kept
+            if not q_tokens and not reg_id and docs:          # 토큰 없는 주제 질문만 키워드 일치를 따진다 (토큰 질문은 토큰 필터가 근거)
+                meta["keyword_miss"] = _keyword_miss(q_terms, docs[:k])   # CLR-07 문서 어디에도 질문 키워드가 없음
+            docs = _apply_threshold(_apply_bm25(masked_q, docs[:k]))
+            _expand_docs(cur, docs)                         # 순위가 정해진 뒤 LLM 입력을 문서 전체로 넓힌다 (DB 는 읽기만)
+            return (masked_q, q_tokens, docs, meta) if with_meta else (masked_q, q_tokens, docs)
     finally:
         if own:
             conn.close()
-    best = {}
-    for doc_id, chunk_id, text, tokens, dist in hits:  # 문서별 가장 가까운 청크 하나
-        if doc_id not in best:
-            best[doc_id] = {"doc_id": doc_id, "chunk_id": chunk_id, "masked_text": text,
-                            "tokens": tokens, "score": 1 - float(dist)}
-    docs = list(best.values())
-    if wanted and not reg_id and (not dict_on or not person_tokens):
-        # 모순(3) 문서는 k개로 자르기 전에 뺀다. 남은 문서는 기존 순서(거리 → 재정렬) 그대로.
-        kept = []
-        for d in docs:
-            entries = [p for p in persons.get(d["doc_id"], [])
-                       if not person_tokens or p["token"] in allowed]
-            d["role_grade"] = role_grade(entries, wanted, groups)
-            if d["role_grade"] == 3:
-                meta["excluded"] += 1
-            else:
-                kept.append(d)
-        if docs and not kept and meta["excluded"]:   # 문서는 있었는데 역할이 달라 전부 빠짐
-            meta["empty_reason"] = "role"            # CLR-04
-        docs = kept
-    if not q_tokens and not reg_id and docs:          # 토큰 없는 주제 질문만 키워드 일치를 따진다 (토큰 질문은 토큰 필터가 근거)
-        meta["keyword_miss"] = _keyword_miss(q_terms, docs[:k])   # CLR-07 문서 어디에도 질문 키워드가 없음
-    docs = _apply_threshold(_apply_bm25(masked_q, docs[:k]))
-    return (masked_q, q_tokens, docs, meta) if with_meta else (masked_q, q_tokens, docs)
+
+
+# ---------------------------------------------------------------- LLM 입력: 청크 → 문서 전체
+
+def _doc_context_chars():
+    return int(config.env("DOC_CONTEXT_CHARS", "2000"))
+
+
+def _pick_chunks(chunks, best_chunk_id, limit):
+    """문서의 청크(chunk_idx 순서) 중 LLM에 넣을 것을 고른다.
+    전체가 limit 자 이하면 전부. 넘으면 첫 청크(누구의 어떤 문서인지) + 가장 비슷한 청크 + 그 앞뒤 하나.
+    chunks: [(chunk_id, masked_text, tokens), ...]  반환: [[이어지는 청크들], ...] (중간이 빠지면 묶음이 나뉜다)"""
+    if sum(len(c[1]) for c in chunks) + len(chunks) - 1 <= limit:
+        return [chunks]
+    pos = next((i for i, c in enumerate(chunks) if c[0] == best_chunk_id), 0)
+    keep = sorted({0, pos - 1, pos, pos + 1} & set(range(len(chunks))))
+    groups = []
+    for i in keep:
+        if groups and i == prev + 1:
+            groups[-1].append(chunks[i])
+        else:
+            groups.append([chunks[i]])
+        prev = i
+    return groups
+
+
+def _expand_docs(cur, docs):
+    """검색으로 고른 문서의 masked_text·tokens 를 '가장 비슷한 청크 하나'에서 '문서 전체'로 넓힌다.
+    답이 같은 문서의 다른 청크에 있으면 LLM이 못 보던 문제(S12)를 막는다.
+    rag.chunks 는 읽기만 하고, 넓힌 값은 이번 답변에서만 쓴다. 문서 권한은 문서 단위라 같은 문서의 청크는 읽어도 된다.
+    문서가 DOC_CONTEXT_CHARS(기본 2000자)보다 길면 _pick_chunks 로 일부만 넣는다 (LLM 비용·상관없는 내용 제한)."""
+    if not docs:
+        return docs
+    cur.execute("SELECT doc_id, chunk_id, masked_text, tokens FROM rag.chunks "
+                "WHERE doc_id = ANY(%s) ORDER BY doc_id, chunk_idx", ([d["doc_id"] for d in docs],))
+    by_doc = {}
+    for doc_id, chunk_id, text, tokens in cur.fetchall():
+        by_doc.setdefault(doc_id, []).append((chunk_id, text or "", list(tokens or [])))
+    limit = _doc_context_chars()
+    for d in docs:
+        chunks = by_doc.get(d["doc_id"], [])
+        if len(chunks) <= 1:                         # 한 청크짜리 문서는 그대로
+            continue
+        groups = _pick_chunks(chunks, d["chunk_id"], limit)
+        d["masked_text"] = DOC_GAP.join("\n".join(c[1] for c in g) for g in groups)   # 청크는 줄 단위로 잘렸으므로 \n 으로 이으면 원문 모양
+        d["tokens"] = list(dict.fromkeys(t for g in groups for c in g for t in c[2]))   # LLM이 보는 토큰 (X01·지어낸 토큰 검사 기준)
+    return docs
 
 
 # ---------------------------------------------------------------- 재질문(CLR) 원인 진단 (starter/clarify.py)
