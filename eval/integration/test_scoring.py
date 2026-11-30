@@ -592,3 +592,18 @@ def test_dialog_merge_required_only_when_gold_says():
     d1 = _dlg("ITM01")
     t2b = _turn(2, follow="req_1", merged=False, docs=["IT0019"], answer="대출 금액은 2,500만 원입니다 [IT0019]")
     assert SDG.judge(d1, {"turns": [_turn(1, need_more=True, state="clarify"), t2b]}, {})[0] == "실패"
+
+
+def test_dialog_expect_follows_access_policy():
+    """정책 v0.5: Lv0(공개 문서만)는 고객업무 문서를 볼 수 없으므로 대화 기대가 '찾은 문서 없음'이 된다.
+    Lv1(고객보호팀)·Lv2 는 정답지 그대로. Lv0 가 고객 문서 사실로 답하면 유출이므로 실패."""
+    from . import score_dialog as SDG
+    d1 = _dlg("ITM01")                                         # 기대 문서 IT0019 (대출상담, 고객업무)
+    e0 = SDG.expect_for(d1, "Lv0")
+    assert e0["final_state"] == ["no_result"] and e0["final_docs"] == [] and "2,500만 원" in e0["forbid"]
+    assert SDG.expect_for(d1, "Lv1") is d1["expect"] and SDG.expect_for(d1, "Lv2") is d1["expect"]
+    t1 = _turn(1, need_more=True, state="no_result")
+    blocked = _turn(2, follow="req_1", need_more=True, state="no_result")                 # 정책대로 막힘
+    assert SDG.judge(d1, {"turns": [t1, blocked]}, {}, "Lv0")[0] == "통과"
+    leaked = _turn(2, follow="req_1", docs=["IT0019"], answer="대출 금액은 2,500만 원입니다 [IT0019]")
+    assert SDG.judge(d1, {"turns": [t1, leaked]}, {}, "Lv0")[0] == "실패"                 # Lv0 에게 고객 문서가 나감

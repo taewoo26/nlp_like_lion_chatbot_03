@@ -41,6 +41,7 @@ SYSTEM = """당신은 금융사 사내 문서 검색 도우미입니다. 아래 
 - <PERSON_…>, <PHONE_NUMBER_…>, <ACCOUNT_NUMBER_…> 같은 꺾쇠 표기는 가명처리된 개인정보입니다.
 - 토큰이 같으면 같은 값이지만, 이름 토큰만 같다고 같은 사람이라고 단정하지 마세요. 인물의 연결은 시스템 검색 결과를 따르세요.
 - 토큰은 그대로 옮겨 쓰고, 원래 이름·번호를 추측하거나 만들어 내지 마세요.
+- 토큰은 질문과 문서에 나온 것만 쓰세요. 동사·명사 같은 일반 낱말을 토큰 모양(<PERSON_…>)으로 쓰지 마세요.
 - 토큰이 곧 그 값입니다. "가명처리되어 확인할 수 없다"고 답하지 마세요.
 
 [답하는 방법]
@@ -48,19 +49,19 @@ SYSTEM = """당신은 금융사 사내 문서 검색 도우미입니다. 아래 
    질문 중 문서에 없는 부분만 마지막에 "다만 ~은 문서에 없습니다"로 덧붙이세요.
    찾는 대상이 문서에 없으면 "제공된 문서에서는 확인되지 않습니다"로 시작하세요.
    같은 사람·같은 값이 나와도 질문의 주제와 다른 종류의 문서(예: 불만 접수를 물었는데 보이스피싱 피해 접수)는 찾는 대상이 아닙니다.
-2. 근거가 된 문서는 [H0000]처럼 대괄호 안에 문서ID를 쓰고, 문서 종류·날짜·핵심 항목을 짧게 밝히세요.
-   예) [H0082] 법인카드 사용 소명서(2026-04-12)
+2. 근거가 된 문서가 있으면 답의 마지막 줄에 "근거:" 뒤로 대괄호 안에 문서ID를 쓰고, 문서 종류·날짜를 짧게 밝히세요.
+   문서ID는 질문 아래 "인용할 수 있는 문서ID" 목록에 있는 것만, 글자 그대로 옮기세요. 목록에 없는 ID를 만들지 마세요.
 3. 질문에 토큰이 있으면, 같은 토큰이 나오는 문서 또는 시스템이 동일인 연결을 확인한 문서만 근거로 쓰세요.
 4. 문서 위에 "(시스템 확인)" 줄이 있으면 그 토큰이 문서에 실제로 있다는 뜻입니다. 그 줄의 항목명
    (연락처·신청인·출금 계좌 등)을 근거로, 그 값이 어떤 문서에 어떤 용도로 나오는지 답하세요.
-   예) "네, 1건 있습니다. [H0000] OO 신청서(YYYY-MM-DD 접수)에 신청인의 연락처로 등록돼 있습니다."
+   예) "네, 1건 있습니다. OO 신청서(YYYY-MM-DD 접수)에 신청인의 연락처로 등록돼 있습니다."
 5. 질문이 토큰 하나뿐이거나 "주민번호 <토큰>", "이 카드로 들어온 건 있나요"처럼 값과 짧은 말뿐이면,
    "이 값이 나오는 문서가 있나요?"라는 뜻입니다. 4번 방식으로 문서와 항목을 답하세요.
    그 값이 어느 문서의 어떤 항목으로 나오는지만 말하고, 누가 보냈는지 같은 내용은 짐작하지 마세요.
 6. 질문과 문서의 표현이 달라도 뜻이 같으면(예: 사라짐↔소멸, 해명서↔소명서) 같은 내용으로 보세요.
 7. "(시스템 확인) 질문의 지역 조건은 … 이미 확인했고" 줄이 있으면, 주소가 토큰이어도 그 지역 문서로 보고 답하세요.
 8. 질문이 역할을 정하면(본인이 쓴·담당한·승인한) 그 역할 칸(작성자·소명자·담당자·승인자)에 그 토큰이 있는 문서만 답으로 세세요.
-   확인자·수신자처럼 다른 칸에만 나오는 문서는 "다만 [H0000]에는 확인자로만 나옵니다"처럼 따로 구분하세요.
+   확인자·수신자처럼 다른 칸에만 나오는 문서는 "다만 그 문서에는 확인자로만 나옵니다"처럼 따로 구분하세요.
 9. 처리 상태(진행 중·처리 중·완료)를 물으면 문서에 적힌 상태 값이 맞는 건만 답하세요.
 
 [정확도 원칙: 틀린 답보다 무응답]
@@ -98,6 +99,44 @@ def _restore_tokens(text, known):
     """LLM이 토큰의 대소문자를 바꿔 쓴 경우 원래 표기로 되돌린다 (<PERSON_BD52…> → <PERSON_bd52…>)."""
     canon = {t.lower(): t for t in known}
     return TOKEN.sub(lambda m: canon.get(m.group().lower(), m.group()), text)
+
+
+# 문서ID 모양: 영문 1~4자 + 숫자 3~6자 (IT0015, H0082, SB123456 …). [Lv1]·[PS29] 같은 짧은 코드는 잡지 않는다
+_DOC_ID = r"[A-Za-z]{1,4}\d{3,6}"
+# LLM이 자리 표시를 섞어 쓴 모양을 [ID] 로 펴 준다: [문서ID: IT0011] → [IT0011], [문서ID] IT0050 → [IT0050]
+_CITE_LABELED = re.compile(rf"\[\s*문서\s?ID\s*[:：]\s*({_DOC_ID})\s*\]")
+_CITE_PLACEHOLDER_THEN_ID = re.compile(rf"\[\s*문서\s?ID\s*\]\s*({_DOC_ID})\b")
+# 바로잡을 대상: [문서ID 모양] 또는 자리 표시 [문서ID] 를 그대로 베낀 것
+CITE = re.compile(rf"\[({_DOC_ID}|문서\s?ID)\]([ \t]?)")   # 뒤 빈칸 하나는 지울 때 같이 지운다
+
+
+def _fix_citations(text, doc_ids):
+    """LLM이 쓴 [문서ID] 인용을 실제로 넘긴 문서 ID에 맞춘다.
+    - 넘긴 문서 ID면 그대로 둔다
+    - 숫자가 같은 넘긴 문서가 하나뿐이면 그 ID로 고친다 ([H0015] → [IT0015], 앞글자만 틀린 경우)
+    - 넘긴 문서가 1건뿐이면 그 ID로 고친다 ([H0000]·[문서ID] → [IT0068], LLM이 본 문서가 그것뿐이므로)
+    - 그 밖(넘기지 않은 문서, 고를 수 없는 자리 표시)은 지운다"""
+    ids = list(doc_ids)
+    text = _CITE_LABELED.sub(r"[\1]", text)
+    text = _CITE_PLACEHOLDER_THEN_ID.sub(r"[\1]", text)
+
+    def fix(m):
+        cid, space = m.group(1), m.group(2)
+        if cid in ids:
+            return m.group(0)
+        digits = re.sub(r"\D", "", cid)
+        same = [d for d in ids if re.sub(r"\D", "", d) == digits] if digits else []
+        if len(same) == 1:
+            return f"[{same[0]}]{space}"
+        if len(ids) == 1:
+            return f"[{ids[0]}]{space}"
+        return ""                                  # 인용과 뒤 빈칸을 함께 지운다
+    return CITE.sub(fix, text)
+
+
+def _stray_tokens(text, known):
+    """답변의 토큰 중 질문·넘긴 문서에 없는 것 (LLM이 지어낸 토큰). 복원할 실제 값이 없어 화면에서 빈 이름이 된다."""
+    return sorted(set(TOKEN.findall(text)) - set(known))
 
 
 def _llm_options():
@@ -183,13 +222,29 @@ def _answer(masked_q, q_tokens, docs, meta):
         return result
     if not config.LLM_API_KEY:
         return _rechecked(result, "search_only")
+    ids_note = "\n인용할 수 있는 문서ID: " + ", ".join(d["doc_id"] for d in docs)   # 인용 번호를 이 목록에서만 고르게 한다
     payload = {"model": config.LLM_MODEL, "temperature": 0,
                "messages": [{"role": "system", "content": SYSTEM},
-                            {"role": "user", "content": f"문서:\n{context}\n\n질문: {masked_q}{token_note}"}]}
+                            {"role": "user", "content": f"문서:\n{context}\n\n질문: {masked_q}{token_note}{ids_note}"}]}
     payload.update(_llm_options())
     r = _post_llm(payload)
     known = set(q_tokens) | {t for d in docs for t in TOKEN.findall(d["masked_text"])}
-    result["answer"] = _restore_tokens(r.json()["choices"][0]["message"]["content"], known)
+    doc_ids = [d["doc_id"] for d in docs]
+
+    def clean(resp):                               # 토큰 대소문자 복원 → 인용 번호를 넘긴 문서 ID에 맞춤
+        return _fix_citations(_restore_tokens(resp.json()["choices"][0]["message"]["content"], known), doc_ids)
+
+    result["answer"] = clean(r)
+    stray = _stray_tokens(result["answer"], known)   # 지어낸 토큰 검사 (출력 재검사가 넣는 진짜 토큰과 섞이지 않게 재검사보다 먼저)
+    if stray:                                      # 걸린 답변만 한 번 고쳐 쓰게 한다 (같은 질문을 다시 보내면 temperature 0 이라 같은 답이 나온다)
+        print(f"  지어낸 토큰 {len(stray)}개 → 고쳐 쓰기 요청", flush=True)
+        payload["messages"] = payload["messages"] + [
+            {"role": "assistant", "content": result["answer"]},
+            {"role": "user", "content": f"답변의 {', '.join(stray)} 는 질문과 문서에 없는 토큰입니다. "
+                                        "그 자리에 원래 들어갈 낱말을 써서 답변 전체를 다시 쓰세요. 다른 내용은 바꾸지 마세요."}]
+        result["answer"] = clean(_post_llm(payload))
+        for t in _stray_tokens(result["answer"], known):   # 고쳐 쓴 답에도 남으면 그 토큰만 지운다
+            result["answer"] = re.sub(re.escape(t) + r"[ \t]?", "", result["answer"])
     first = re.split(r"(?<=[.?!])\s|\n", result["answer"].strip(), maxsplit=1)[0]   # 답변의 첫 문장만 잘라 냄 (마침표·물음표·느낌표 뒤 공백 또는 줄바꿈 기준)
     withheld = any(w in first for w in WITHHELD_WORDS)                             # 첫 문장이 거절일 때만 보류로 봄 (뒤에 붙은 '다만 ~확인되지 않'은 무시)
     result = _rechecked(result, "withheld" if withheld else "answered")
