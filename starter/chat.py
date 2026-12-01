@@ -263,7 +263,8 @@ def _answer(masked_q, q_tokens, docs, meta):
                             {"role": "user", "content": f"문서:\n{context}\n\n질문: {masked_q}{token_note}"}]}
     payload.update(_llm_options())
     r = _post_llm(payload)
-    known = set(q_tokens) | {t for d in docs for t in TOKEN.findall(d["masked_text"])}
+    known = (set(q_tokens) | set(TOKEN.findall(masked_q))      # 질문 문장 속 토큰도 진짜 (끝자리 <PHONE_TAIL_…> 는 q_tokens 에 없음)
+             | {t for d in docs for t in TOKEN.findall(d["masked_text"])})
     doc_ids = [d["doc_id"] for d in docs]
 
     def clean(resp):                               # 토큰 대소문자 복원 → 인용 번호를 넘긴 문서 ID에 맞춤
