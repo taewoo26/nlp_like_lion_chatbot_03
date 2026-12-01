@@ -2027,7 +2027,8 @@ const DESK_LABEL = {PHONE_NUMBER:"전화", RESIDENT_REGISTRATION_NUMBER:"주민�
 const DESK_SLOTS = ["RESIDENT_REGISTRATION_NUMBER","PHONE_NUMBER","EMAIL","ADDRESS","ACCOUNT_NUMBER","CARD_NUMBER"];   // 후보 카드에 늘 보여 줄 칸 (빈칸이면 '없음')
 const DESK_ROLE = {customer:"고객", employee:"직원", unknown:"미확인", manager:"관리자", agent:"상담원"};
 let _deskNames = [], _deskCur = null, _deskData = null, _deskRaw = {}, _deskPick = null, _deskJust = null;
-const _deskOpen = new Set();                                                      // 직접 펼친 문서   // _deskJust: 방금 붙인 칩
+const _deskOpen = new Set();                                                      // 직접 펼친 문서
+let _deskConfirmKey = null;                                                       // 별개 확정 메모칸을 연 후보   // _deskJust: 방금 붙인 칩
 
 function deskLabel(t){ const m = /^<([A-Z_]+)_[0-9a-f]+>$/.exec(t||""); return m ? m[1] : ""; }
 function deskColor(letter){ const i = letter.charCodeAt(0) - 65; return DESK_COLORS[(i >= 0 ? i : 0) % DESK_COLORS.length]; }
@@ -2077,7 +2078,7 @@ function renderDeskNames(){
 }
 
 async function openDeskName(token){
-  _deskCur = token; _deskPick = null; _deskJust = null; _deskOpen.clear(); renderDeskNames();        // 다른 이름을 열면 표시 초기화
+  _deskCur = token; _deskPick = null; _deskJust = null; _deskConfirmKey = null; _deskOpen.clear(); renderDeskNames();        // 다른 이름을 열면 표시 초기화
   const right = document.getElementById("deskRight");
   right.innerHTML = '<div class="desk-empty">불러오는 중…</div>';
   const res = await fetch("/api/admin/person-desk/name?token=" + encodeURIComponent(token));
@@ -2123,14 +2124,21 @@ function renderDesk(){
     return `<div class="desk-card" style="border-color:${deskColor(c.letter)}">
       <h4><span class="desk-letter" style="background:${deskColor(c.letter)}">${c.letter}</span>
           ${esc(deskCand(c.key, true))}
-          <span class="own" style="margin-left:auto;${c.reg_id ? 'background:#e6f4ed;color:#2d7a50' : 'background:#fff3d6;color:#8a5a00'}">${c.reg_id ? "✓ 확정" : "미정"}</span></h4>
+          <span class="own" style="margin-left:auto;white-space:nowrap;flex-shrink:0;align-self:flex-start;${c.reg_id ? 'background:#e6f4ed;color:#2d7a50' : 'background:#fff3d6;color:#8a5a00'}">${c.reg_id ? "✓ 확정" : "미정"}</span></h4>
       ${labs.map(l => `<div class="row"><b>${esc(DESK_LABEL[l]||l)}</b>${(byLab[l]||[]).length ? byLab[l].map(deskVal).join(", ") : '<span class="missing">없음</span>'}</div>`).join("")}
       <div class="row"><b>문서</b>${c.docs.map(x => esc(x)).join(", ")}</div>
       <div class="row"><b>판정</b>${esc((c.rules||[]).join(", ") || "-")} ${c.reg_id ? "· 확정 연결" : "· 연결 없음"}</div>
       <div style="display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap">
         <label style="font-size:12.5px;display:flex;gap:4px;align-items:center"><input type="checkbox" class="desk-mergeck" value="${esc(c.key)}" onchange="deskMergeBar()" style="width:auto;margin:0"> 합치기 선택</label>
-        ${c.reg_id ? "" : `<button class="btn-reset" style="padding:4px 10px" onclick="deskConfirm('${esc(c.key)}')">별개 인물로 확정</button>`}
+        ${c.reg_id ? "" : `<button class="btn-reset" style="padding:4px 10px" onclick="deskConfirmAsk('${esc(c.key)}')">별개 인물로 확정</button>`}
       </div>
+      ${_deskConfirmKey === c.key ? `<div style="margin-top:8px;padding:8px;border:1px dashed var(--line);border-radius:8px;background:var(--bg)">
+        <div style="font-size:12.5px;color:var(--ink2);margin-bottom:6px">같은 이름의 다른 후보와 <b>다른 사람</b>으로 확정해요. 메모는 선택이에요.</div>
+        <input type="text" id="deskConfirmNote" placeholder="예: 소속이 IT운영팀이라 여신심사팀 박도윤과 다른 사람" style="width:100%;margin-bottom:6px">
+        <div style="display:flex;gap:6px;justify-content:flex-end">
+          <button class="btn-reset" style="padding:4px 10px" onclick="deskConfirmAsk(null)">취소</button>
+          <button class="btn-primary" style="padding:4px 12px" onclick="deskConfirm('${esc(c.key)}')">확정</button>
+        </div></div>` : ""}
     </div>`;
   }).join("");
   const opts = (i) => D.cards.map(c => `<option value="${esc(D.token)}|${esc(c.key)}"${i.owner_letters.length === 1 && i.owner_letters[0] === c.letter ? " selected" : ""}>${c.letter}. ${esc(deskCand(c.key, false))}</option>`).join("");   // 이미 주인이 있으면 그 후보가 선택된 채로
@@ -2300,11 +2308,17 @@ async function deskMerge(){
   await loadDeskNames(); await deskReopen(_deskData.token);
 }
 
+function deskConfirmAsk(key){                                                    // 카드 안에 메모 입력칸 열기·닫기
+  _deskConfirmKey = key;
+  renderDesk();
+  if(key) document.getElementById("deskConfirmNote")?.focus();
+}
+
 async function deskConfirm(key){
-  const note = prompt("이 후보를 같은 이름의 다른 후보와 별개 인물로 확정해요. 메모(선택):", "") ;
-  if(note === null) return;                                                       // 취소
+  const note = (document.getElementById("deskConfirmNote")?.value || "").trim();
   const body = {name_token: _deskData.token, key};
-  if(note.trim()) body.note = note.trim();
+  if(note) body.note = note;                                                      // 메모는 쓴 경우에만 보낸다
+  _deskConfirmKey = null;
   const res = await fetch("/api/admin/person-desk/confirm", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)});
   const data = await res.json().catch(() => ({}));
   if(!res.ok){ showAdminToast(deskErr(data, `확정하지 못했어요 (서버 오류 ${res.status}).`)); return; }
