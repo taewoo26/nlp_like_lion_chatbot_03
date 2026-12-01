@@ -171,7 +171,7 @@ class _AttachBody(BaseModel):
     identifier: str
     target_key: str
     origin_doc: str
-    note: str = None
+    note: str | None = None                               # 메모 (비어 있으면 null 로 와도 된다)
 
 
 def make_router(admin_required):

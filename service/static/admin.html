@@ -2156,6 +2156,14 @@ function renderDesk(){
   if(_deskPick) renderDeskBar();
 }
 
+function deskErr(data, fallback){                                              // 서버 오류 내용을 사람이 읽을 글로
+  const d = data && data.detail;
+  if(!d) return fallback;
+  if(typeof d === "string") return d;
+  if(Array.isArray(d)) return "입력 형식 오류: " + d.map(x => (x.loc || []).slice(-1)[0] + " " + (x.msg || "")).join(", ");
+  return fallback;
+}
+
 function deskLine(d, tok){                                                     // 식별자가 나온 줄에 함께 있는 이름 (판단 도움)
   const line = (d.text.split("\n").find(l => l.includes(tok)) || "");
   const names = [...line.matchAll(/<PERSON_[0-9a-f]+>/g)].map(m => _deskRaw[m[0]] || "이름");
@@ -2170,7 +2178,7 @@ async function deskPreview(docId, ident, sel){
   const body = {name_token: nameToken, identifier: ident, target_key: key, origin_doc: docId};
   const res = await fetch("/api/admin/person-desk/attach-preview", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)});
   const data = await res.json().catch(() => ({}));
-  if(!res.ok){ showAdminToast(data.detail || "미리보기를 만들지 못했어요."); return; }
+  if(!res.ok){ showAdminToast(deskErr(data, "미리보기를 만들지 못했어요.")); return; }
   _deskPick = {body, data, label, own: nameToken === _deskData.token};
   renderDeskBar();
 }
@@ -2199,10 +2207,12 @@ function renderDeskBar(){
 }
 
 async function deskAttach(){
-  const body = {..._deskPick.body, note: document.getElementById("deskNote").value || null};
+  const body = {..._deskPick.body};                                              // 미리보기와 같은 요청
+  const note = document.getElementById("deskNote").value.trim();
+  if(note) body.note = note;                                                      // 메모는 쓴 경우에만 보낸다
   const res = await fetch("/api/admin/person-desk/attach", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)});
   const data = await res.json().catch(() => ({}));
-  if(!res.ok){ showAdminToast(data.detail || "붙이지 못했어요."); return; }
+  if(!res.ok){ showAdminToast(deskErr(data, "붙이지 못했어요.")); return; }
   showAdminToast(`붙였어요. 행 ${data.touched}개를 한 사람으로 이었어요.`);
   await loadDeskNames();
   await openDeskName(_deskData.token);
@@ -2211,7 +2221,7 @@ async function deskAttach(){
 async function deskUndo(){
   const res = await fetch("/api/admin/person-desk/undo", {method:"POST"});
   const data = await res.json().catch(() => ({}));
-  if(!res.ok){ showAdminToast(data.detail || "되돌리지 못했어요."); return; }
+  if(!res.ok){ showAdminToast(deskErr(data, "되돌리지 못했어요.")); return; }
   showAdminToast(`되돌렸어요 (행 ${data.restored}개).`);
   await loadDeskNames();
   await openDeskName(_deskData.token);
