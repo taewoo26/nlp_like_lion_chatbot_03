@@ -787,7 +787,10 @@ def check_rows(rows, registry=(), token_info=None, mid_reg=None):
         # v3 이면 mid 도 reg_id 를 받아 resolved 가 된다.
         allowed = {"pending": {"hold"}, "resolved": {"high", "mid"} if mid_reg else {"high"},
                    "unresolved": {"mid", "none", "hold"}}[status]
-        manual = r["evidence"].get("method") == "manual"   # 관리자가 인물 정리에서 직접 정한 행
+        reason = (regs.get(reg) or {}).get("reason") or {}
+        manual = (r["evidence"].get("method") == "manual"        # 인물 정리에서 정한 행
+                  or "manual" in r["evidence"]                    # 인물 정리 초기 버전 (method 표시 전)
+                  or str(reason.get("method", "")).startswith(("manual", "merge")))   # 인물 검수 '해결'·인물 사전 '병합'으로 만든 reg
         if manual and status == "resolved":
             pass                                           # 규칙 근거(level)와 상관없이 관리자 판단으로 확정할 수 있다
         elif level not in allowed:
