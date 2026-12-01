@@ -77,6 +77,10 @@ class AccessPolicy:
         self._check_level(level)
         return sorted(t for t, m in self.min_levels.items() if level >= m)
 
+    def doc_types_by_category(self, category: str) -> list[str]:
+        """category에 속하는 doc_type 목록(정렬)."""
+        return sorted(t for t, c in (self.categories or {}).items() if c == category)
+
     def search_filter(self, level: int) -> list[str] | None:
         """검색 SQL용 권한 필터. 미등록 doc_type까지 볼 수 있는 레벨이면 None(필터 없음)."""
         self._check_level(level)
