@@ -2028,6 +2028,18 @@ let _deskNames = [], _deskCur = null, _deskData = null, _deskRaw = {}, _deskPick
 
 function deskLabel(t){ const m = /^<([A-Z_]+)_[0-9a-f]+>$/.exec(t||""); return m ? m[1] : ""; }
 function deskColor(letter){ const i = letter.charCodeAt(0) - 65; return DESK_COLORS[(i >= 0 ? i : 0) % DESK_COLORS.length]; }
+function deskCand(key, short){                                                  // 후보 이름표: '권도하 · 직원(여신심사팀) · IT0064'
+  const c = _deskData.cards.find(x => x.key === key); if(!c) return "?";
+  const role = c.roles.map(r => DESK_ROLE[r]||r).join("·") + (c.depts.length ? `(${c.depts.join(", ")})` : "");
+  const phone = c.identifiers.find(i => i.label === "PHONE_NUMBER");
+  const tail = phone && _deskRaw[phone.token] ? " · 끝 " + String(_deskRaw[phone.token]).replace(/\D/g, "").slice(-4) : "";
+  const docs = c.docs.length > 2 ? `${c.docs[0]} 외 ${c.docs.length - 1}건` : c.docs.join(", ");
+  return short ? `${_deskData.name} ${role}${tail}` : `${_deskData.name} · ${role}${tail} · ${docs}`;
+}
+function deskDot(key){                                                          // 색 동그라미 + 이름표
+  const c = _deskData.cards.find(x => x.key === key);
+  return `<span class="desk-letter" style="background:${deskColor(c.letter)}">${c.letter}</span> ${esc(deskCand(key, true))}`;
+}
 function deskVal(t){ return _deskRaw[t] ? esc(_deskRaw[t]) : `<span class="missing">${esc(DESK_LABEL[deskLabel(t)]||deskLabel(t))} (가림)</span>`; }
 
 function openDesk(){
@@ -2107,25 +2119,28 @@ function renderDesk(){
     const labs = [...new Set([...DESK_SLOTS, ...Object.keys(byLab)])];
     return `<div class="desk-card" style="border-color:${deskColor(c.letter)}">
       <h4><span class="desk-letter" style="background:${deskColor(c.letter)}">${c.letter}</span>
-          후보 ${c.letter} · ${c.roles.map(r => DESK_ROLE[r]||r).join("·")}${c.depts.length ? " · " + esc(c.depts.join(", ")) : ""}</h4>
+          ${esc(deskCand(c.key, true))}</h4>
       ${labs.map(l => `<div class="row"><b>${esc(DESK_LABEL[l]||l)}</b>${(byLab[l]||[]).length ? byLab[l].map(deskVal).join(", ") : '<span class="missing">없음</span>'}</div>`).join("")}
       <div class="row"><b>문서</b>${c.docs.map(x => esc(x)).join(", ")}</div>
       <div class="row"><b>판정</b>${esc((c.rules||[]).join(", ") || "-")} ${c.reg_id ? "· 확정 연결" : "· 연결 없음"}</div>
     </div>`;
   }).join("");
-  const opts = D.cards.map(c => `<option value="${c.key}">후보 ${c.letter}</option>`).join("");
+  const opts = D.cards.map(c => `<option value="${c.key}">${c.letter}. ${esc(deskCand(c.key, false))}</option>`).join("");
   const docs = D.docs.map(d => {
-    const rows = d.rows.map(r => `<span class="desk-letter" style="background:${deskColor(r.letter)}" title="${esc(DESK_ROLE[r.role]||r.role)}">${r.letter}</span>`).join("");
+    const rows = d.rows.map(r => {
+      const c = D.cards.find(x => x.letter === r.letter);
+      return `<span style="display:inline-flex;gap:4px;align-items:center;margin-left:6px">${deskDot(c.key)}</span>`;
+    }).join("");
     const idents = d.identifiers.map(i => {
-      const own = i.owner_letters.length ? `<span class="own">후보 ${i.owner_letters.join("·")} 것</span>`
+      const own = i.owner_letters.length ? `<span class="own">${i.owner_letters.map(l => esc(deskCand(D.cards.find(x => x.letter === l).key, true))).join(", ")} 것</span>`
                : i.other_owners.length ? `<span class="own other">${esc(i.other_owners.join("·"))} 것</span>`
                : `<span class="own none">주인 없음</span>`;
       return `<span class="desk-chip"><span class="lab">${esc(DESK_LABEL[i.label]||i.label)}</span>${deskVal(i.token)} ${own}
-        <select onchange="deskPreview('${esc(d.doc_id)}','${esc(i.token)}',this.value)"><option value="">이 식별자는 → 누구 것?</option>${opts}</select></span>`;
+        <select onchange="deskPreview('${esc(d.doc_id)}','${esc(i.token)}',this.value)"><option value="">이 식별자는 → 누구 것?</option>${opts}</select></span>`;   // 목록에 이름·역할·전화 끝자리·문서가 같이 보인다
     }).join("") || '<span style="color:var(--ink2);font-size:12.5px">이름 말고 다른 식별자가 없어요</span>';
     return `<div class="desk-doc" id="deskdoc-${d.doc_id}">
       <div class="hd"><span class="no">${d.no}</span><b>${esc(d.doc_id)}</b><span>${esc(d.doc_type)}</span>
-        <span style="margin-left:auto;display:flex;gap:4px;align-items:center">이 문서의 ${esc(D.name)}: ${rows}</span></div>
+        <span style="margin-left:auto;display:flex;gap:4px;align-items:center;flex-wrap:wrap">이 문서에 나온 사람: ${rows}</span></div>
       <div class="idents">${idents}</div>
       <div class="txt">${deskText(d)}</div></div>`;
   }).join("");
@@ -2150,7 +2165,7 @@ function renderDeskBar(){
   const {body, data} = _deskPick;
   const card = _deskData.cards.find(c => c.key === body.target_key);
   const no = Object.fromEntries(_deskData.docs.map(d => [d.doc_id, d.no]));
-  const word = {already:"이미 후보 "+card.letter, new:"새로 이어짐", conflict:"충돌", ambiguous:"판단 불가", other_owner:"다른 인물 것", unchanged:"변화 없음"};
+  const word = {already:"이미 " + deskCand(card.key, true), new:"새로 이어짐", conflict:"충돌", ambiguous:"판단 불가", other_owner:"다른 인물 것", unchanged:"변화 없음"};
   const boxes = data.docs.map(s => `<span class="desk-box ${s.state}" title="${esc(s.doc_id)} · ${word[s.state]}${s.why ? ' · '+esc(s.why) : ''}"
       onclick="document.getElementById('deskdoc-${s.doc_id}').scrollIntoView({behavior:'smooth',block:'center'})">${no[s.doc_id]||'?'}</span>`).join("");
   const whys = data.docs.filter(s => s.why).map(s => `<div class="why">${no[s.doc_id]}번 ${esc(s.doc_id)}: ${esc(s.why)}</div>`).join("");
@@ -2158,8 +2173,8 @@ function renderDeskBar(){
   data.docs.filter(s => s.state === "new").forEach(s => document.getElementById("deskdoc-" + s.doc_id)?.classList.add("hl"));
   document.getElementById("deskBar").innerHTML = `<div class="desk-bar">
     <b>${esc(DESK_LABEL[data.label]||data.label)} ${deskVal(body.identifier)}</b> 을(를)
-    <span class="desk-letter" style="background:${deskColor(card.letter)}">${card.letter}</span> 후보 ${card.letter} 것으로 붙이면
-    → 후보 ${card.letter} 문서 <b>${data.summary.target_after}</b>/${data.summary.total}건 (새로 이어짐 <b>${data.summary.new}</b>, 막힘 ${data.summary.blocked})
+    ${deskDot(card.key)} 것으로 붙이면
+    → 이 사람의 문서 <b>${data.summary.target_after}</b>/${data.summary.total}건 (새로 이어짐 <b>${data.summary.new}</b>, 막힘 ${data.summary.blocked})
     <div class="boxes">${boxes}</div>${whys}
     <div style="display:flex;gap:8px;justify-content:flex-end;align-items:center;margin-top:6px">
       <input type="text" id="deskNote" placeholder="메모 (선택)" style="flex:1;max-width:320px">
