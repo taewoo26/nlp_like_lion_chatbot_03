@@ -475,34 +475,6 @@ main{overflow-y:auto;padding:28px 32px 40px;position:relative}
         </div>
       </div>
 
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:20px">
-        <div class="review-banner" style="cursor:pointer" onclick="showTokenReview()">
-          <div class="label">인물 검수 진행률</div>
-          <div class="value" id="reviewCount">-<small>%</small></div>
-          <div class="bar"><i id="reviewBar" style="width:0"></i></div>
-          <div class="sub" id="reviewSub">조회 중…</div>
-        </div>
-        <div class="review-banner" style="cursor:pointer;background:var(--wood)" onclick="showPage('detection-review')">
-          <div class="label">탐지 검수 진행률</div>
-          <div class="value" id="detectionReviewCount">-<small>%</small></div>
-          <div class="bar"><i id="detectionBar" style="width:0"></i></div>
-          <div class="sub" id="detectionReviewSub">조회 중…</div>
-        </div>
-      </div>
-
-      <div class="stat-row" style="margin-bottom:16px;display:grid;grid-template-columns:1fr 1fr;gap:16px">   <!-- 피드백 두 칸 나란히 -->
-        <div class="stat-card" style="cursor:pointer" onclick="showPage('feedback')">
-          <div class="label">👍 피드백</div>
-          <div class="value" id="feedbackGoodCount">-<small>건</small></div>
-          <div class="sub" id="feedbackGoodSub">도움 됨</div>
-        </div>
-        <div class="stat-card" style="cursor:pointer" onclick="showPage('feedback')">
-          <div class="label">🚨 오답 신고</div>
-          <div class="value" id="feedbackBadCount">-<small>건</small></div>
-          <div class="sub" id="feedbackBadSub">틀린 답</div>
-        </div>
-      </div>
-
       <div class="act-head"><h3>사용 현황</h3><small id="actUpdated">불러오는 중…</small></div>
       <div class="kpis">
         <div class="kpi"><div class="k"><span class="live-dot"></span>지금 접속 중</div><div class="v" id="kpiOnline">-<small>명</small></div><div class="s" id="kpiOnlineSub">최근 5분 안에 활동</div></div>
@@ -534,6 +506,37 @@ main{overflow-y:auto;padding:28px 32px 40px;position:relative}
           <div class="level"><b class="lv2">Lv2</b> 업무 문서 전체 · 원문 복원 (비밀번호 확인 후) + 관리실</div>
         </div>
       </div>
+
+      <!-- 검수 진행률·피드백: 맨 아래로 (운영 숫자는 위에서 먼저 보이게) -->
+      <div class="act-head"><h3>검수 · 피드백</h3><small>숫자는 '남은 건수 보기'를 눌러야 보여요</small></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:20px">
+        <div class="review-banner" style="cursor:pointer" onclick="showTokenReview()">
+          <div class="label">인물 검수 진행률</div>
+          <div class="value" id="reviewCount">-<small>%</small></div>
+          <div class="bar"><i id="reviewBar" style="width:0"></i></div>
+          <div class="sub" id="reviewSub">조회 중…</div>
+        </div>
+        <div class="review-banner" style="cursor:pointer;background:var(--wood)" onclick="showPage('detection-review')">
+          <div class="label">탐지 검수 진행률</div>
+          <div class="value" id="detectionReviewCount">-<small>%</small></div>
+          <div class="bar"><i id="detectionBar" style="width:0"></i></div>
+          <div class="sub" id="detectionReviewSub">조회 중…</div>
+        </div>
+      </div>
+
+      <div class="stat-row" style="margin-bottom:16px;display:grid;grid-template-columns:1fr 1fr;gap:16px">   <!-- 피드백 두 칸 나란히 -->
+        <div class="stat-card" style="cursor:pointer" onclick="showPage('feedback')">
+          <div class="label">👍 피드백</div>
+          <div class="value" id="feedbackGoodCount">-<small>건</small></div>
+          <div class="sub" id="feedbackGoodSub">도움 됨</div>
+        </div>
+        <div class="stat-card" style="cursor:pointer" onclick="showPage('feedback')">
+          <div class="label">🚨 오답 신고</div>
+          <div class="value" id="feedbackBadCount">-<small>건</small></div>
+          <div class="sub" id="feedbackBadSub">틀린 답</div>
+        </div>
+      </div>
+
     </section>
 
     <!-- ═══ 문서 관리 ═══ -->
