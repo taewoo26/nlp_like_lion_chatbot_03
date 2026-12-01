@@ -670,9 +670,11 @@ main{overflow-y:auto;padding:28px 32px 40px;position:relative}
         <div class="desk">
           <div class="desk-left">
             <input type="text" id="deskFilter" placeholder="이름 찾기" oninput="renderDeskNames()">
-            <label style="font-size:12.5px;display:flex;gap:6px;align-items:center;margin:0 0 8px">
-              <input type="checkbox" id="deskAll" onchange="loadDeskNames()" style="width:auto;margin:0"> 확정된 이름도 보기
-            </label>
+            <select id="deskView" onchange="loadDeskNames()" style="width:100%;margin-bottom:8px">
+              <option value="ambiguous">헷갈리는 이름 (후보 2명 이상, 정할 후보 남음)</option>
+              <option value="open">정할 후보가 남은 이름 전부</option>
+              <option value="all">전체 (정리 끝난 이름 포함)</option>
+            </select>
             <div class="result-count" id="deskCount"></div>
             <div id="deskNames"></div>
           </div>
@@ -2024,7 +2026,8 @@ const DESK_LABEL = {PHONE_NUMBER:"전화", RESIDENT_REGISTRATION_NUMBER:"주민�
   CARD_NUMBER:"카드", EMAIL:"이메일", ADDRESS:"주소", DRIVER_LICENSE:"면허", PASSPORT_NUMBER:"여권", PERSON:"이름"};
 const DESK_SLOTS = ["RESIDENT_REGISTRATION_NUMBER","PHONE_NUMBER","EMAIL","ADDRESS","ACCOUNT_NUMBER","CARD_NUMBER"];   // 후보 카드에 늘 보여 줄 칸 (빈칸이면 '없음')
 const DESK_ROLE = {customer:"고객", employee:"직원", unknown:"미확인", manager:"관리자", agent:"상담원"};
-let _deskNames = [], _deskCur = null, _deskData = null, _deskRaw = {}, _deskPick = null;
+let _deskNames = [], _deskCur = null, _deskData = null, _deskRaw = {}, _deskPick = null, _deskJust = null;
+const _deskOpen = new Set();                                                      // 직접 펼친 문서   // _deskJust: 방금 붙인 칩
 
 function deskLabel(t){ const m = /^<([A-Z_]+)_[0-9a-f]+>$/.exec(t||""); return m ? m[1] : ""; }
 function deskColor(letter){ const i = letter.charCodeAt(0) - 65; return DESK_COLORS[(i >= 0 ? i : 0) % DESK_COLORS.length]; }
@@ -2056,9 +2059,9 @@ function openDesk(){
 }
 
 async function loadDeskNames(){
-  const all = document.getElementById("deskAll").checked;
+  const view = document.getElementById("deskView").value;                         // 보기 방식
   document.getElementById("deskNames").innerHTML = '<div style="color:var(--ink2);padding:12px">불러오는 중…</div>';
-  const res = await fetch("/api/admin/person-desk/names?only_ambiguous=" + (!all));
+  const res = await fetch("/api/admin/person-desk/names?view=" + view);
   if(!res.ok){ document.getElementById("deskNames").textContent = "목록을 불러오지 못했어요."; return; }
   _deskNames = (await res.json()).items || [];
   renderDeskNames();
@@ -2070,11 +2073,11 @@ function renderDeskNames(){
   document.getElementById("deskCount").innerHTML = `이름 <b>${list.length}</b>개 (가나다순)`;
   document.getElementById("deskNames").innerHTML = list.map(n =>
     `<div class="desk-name${_deskCur===n.token?' on':''}" onclick="openDeskName('${esc(n.token)}')">
-       <span>${esc(n.name)}</span><small>후보 ${n.candidates} · 문서 ${n.docs}</small></div>`).join("");
+       <span>${esc(n.name)}</span><small>${n.open_rows ? `후보 ${n.candidates} · 남은 ${n.open_rows}` : `후보 ${n.candidates} · ✓ 정리됨`}</small></div>`).join("");
 }
 
 async function openDeskName(token){
-  _deskCur = token; _deskPick = null; renderDeskNames();
+  _deskCur = token; _deskPick = null; _deskJust = null; _deskOpen.clear(); renderDeskNames();        // 다른 이름을 열면 표시 초기화
   const right = document.getElementById("deskRight");
   right.innerHTML = '<div class="desk-empty">불러오는 중…</div>';
   const res = await fetch("/api/admin/person-desk/name?token=" + encodeURIComponent(token));
@@ -2119,40 +2122,55 @@ function renderDesk(){
     const labs = [...new Set([...DESK_SLOTS, ...Object.keys(byLab)])];
     return `<div class="desk-card" style="border-color:${deskColor(c.letter)}">
       <h4><span class="desk-letter" style="background:${deskColor(c.letter)}">${c.letter}</span>
-          ${esc(deskCand(c.key, true))}</h4>
+          ${esc(deskCand(c.key, true))}
+          <span class="own" style="margin-left:auto;${c.reg_id ? 'background:#e6f4ed;color:#2d7a50' : 'background:#fff3d6;color:#8a5a00'}">${c.reg_id ? "✓ 확정" : "미정"}</span></h4>
       ${labs.map(l => `<div class="row"><b>${esc(DESK_LABEL[l]||l)}</b>${(byLab[l]||[]).length ? byLab[l].map(deskVal).join(", ") : '<span class="missing">없음</span>'}</div>`).join("")}
       <div class="row"><b>문서</b>${c.docs.map(x => esc(x)).join(", ")}</div>
       <div class="row"><b>판정</b>${esc((c.rules||[]).join(", ") || "-")} ${c.reg_id ? "· 확정 연결" : "· 연결 없음"}</div>
+      <div style="display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap">
+        <label style="font-size:12.5px;display:flex;gap:4px;align-items:center"><input type="checkbox" class="desk-mergeck" value="${esc(c.key)}" onchange="deskMergeBar()" style="width:auto;margin:0"> 합치기 선택</label>
+        ${c.reg_id ? "" : `<button class="btn-reset" style="padding:4px 10px" onclick="deskConfirm('${esc(c.key)}')">별개 인물로 확정</button>`}
+      </div>
     </div>`;
   }).join("");
-  const opts = D.cards.map(c => `<option value="${esc(D.token)}|${esc(c.key)}">${c.letter}. ${esc(deskCand(c.key, false))}</option>`).join("");
+  const opts = (i) => D.cards.map(c => `<option value="${esc(D.token)}|${esc(c.key)}"${i.owner_letters.length === 1 && i.owner_letters[0] === c.letter ? " selected" : ""}>${c.letter}. ${esc(deskCand(c.key, false))}</option>`).join("");   // 이미 주인이 있으면 그 후보가 선택된 채로
   const otherOpts = d => d.people.length                                         // 같은 문서에 나온 다른 이름의 사람
     ? `<optgroup label="이 문서의 다른 사람">${d.people.map(p =>
         `<option value="${esc(p.name_token)}|${esc(p.key)}">${esc(p.name)} · ${esc(DESK_ROLE[p.role]||p.role)} · ${esc(d.doc_id)}</option>`).join("")}</optgroup>` : "";
+  let pendingIds = 0;                                                             // 주인을 판단해야 하는 식별자 수
   const docs = D.docs.map(d => {
     const rows = d.rows.map(r => {
       const c = D.cards.find(x => x.letter === r.letter);
       return `<span style="display:inline-flex;gap:4px;align-items:center;margin-left:6px">${deskDot(c.key)}</span>`;
     }).join("");
+    let docPending = 0;                                                           // 이 문서에서 판단할 식별자 수
     const idents = d.identifiers.map(i => {
-      const own = i.owner_letters.length ? `<span class="own">${i.owner_letters.map(l => esc(deskCand(D.cards.find(x => x.letter === l).key, true))).join(", ")} 것</span>`
-               : i.other_owners.length ? `<span class="own other">${esc(i.other_owners.join("·"))} 것</span>`
-               : `<span class="own none">주인 없음</span>`;
-      return `<span class="desk-chip"><span class="lab">${esc(DESK_LABEL[i.label]||i.label)}</span>${deskVal(i.token)} ${own}
+      const ok = deskSettled(d, i);                                               // 주인이 있고 같은 줄 이름과 맞으면 정리된 것
+      if(!ok) docPending++;
+      const own = i.owner_letters.length ? `<span class="own">주인: ${i.owner_letters.map(l => deskDot(D.cards.find(x => x.letter === l).key)).join(", ")}</span>`
+               : i.other_owners.length ? `<span class="own other">주인: ${esc(i.other_owners.join("·"))} (다른 사람)</span>`
+               : `<span class="own none">주인 없음 · 판단 필요</span>`;
+      const sid = `desksel-${d.no}-${i.token.replace(/[^A-Za-z0-9]/g, "")}`;    // 선택 상자 자리 id
+      const select = `<select onchange="deskPreview('${esc(d.doc_id)}','${esc(i.token)}',this)"><option value="">이 식별자는 → 누구 것?</option><optgroup label="${esc(D.name)}">${opts(i)}</optgroup>${otherOpts(d)}</select>`;
+      const just = _deskJust && _deskJust.doc === d.doc_id && _deskJust.token === i.token ? '<span class="own" style="background:#e6f4ed;color:#2d7a50">✓ 방금 붙임</span>' : "";
+      return `<span class="desk-chip"${ok ? "" : ' style="border-color:#e0b64a;background:#fffaf0"'}><span class="lab">${esc(DESK_LABEL[i.label]||i.label)}</span>${deskVal(i.token)} ${own}
         ${deskLine(d, i.token)}
-        <select onchange="deskPreview('${esc(d.doc_id)}','${esc(i.token)}',this)"><option value="">이 식별자는 → 누구 것?</option><optgroup label="${esc(D.name)}">${opts}</optgroup>${otherOpts(d)}</select></span>`;   // 목록에 이름·역할·전화 끝자리·문서가 같이 보인다
+        ${ok ? `<span id="${sid}"><button class="btn-reset" style="padding:2px 8px;font-size:12px" onclick="document.getElementById('${sid}').innerHTML=this.dataset.sel" data-sel="${esc(select)}">주인 바꾸기</button></span>` : select}${just}</span>`;
     }).join("") || '<span style="color:var(--ink2);font-size:12.5px">이름 말고 다른 식별자가 없어요</span>';
+    pendingIds += docPending;
+    const open = docPending > 0 || _deskOpen.has(d.doc_id) || (_deskJust && _deskJust.doc === d.doc_id);   // 판단할 게 있거나 직접 펼친 문서만 펼침
+    const badge = docPending ? `<span class="own none">판단할 식별자 ${docPending}개</span>` : '<span class="own" style="background:#e6f4ed;color:#2d7a50">✓ 정리할 것 없음</span>';
     return `<div class="desk-doc" id="deskdoc-${d.doc_id}">
-      <div class="hd"><span class="no">${d.no}</span><b>${esc(d.doc_id)}</b><span>${esc(d.doc_type)}</span>
-        <span style="margin-left:auto;display:flex;gap:4px;align-items:center;flex-wrap:wrap">이 문서에 나온 사람: ${rows}${d.people.map(p =>
+      <div class="hd" style="cursor:pointer" onclick="deskToggle('${esc(d.doc_id)}')"><span class="no">${open ? "▾" : "▸"} ${d.no}</span><b>${esc(d.doc_id)}</b><span>${esc(d.doc_type)}</span>${badge}
+        <span style="margin-left:auto;display:flex;gap:4px;align-items:center;flex-wrap:wrap" onclick="event.stopPropagation()">이 문서에 나온 사람: ${rows}${d.people.map(p =>
           `<span class="desk-chip" style="margin:0 0 0 6px">${esc(p.name)} ${esc(DESK_ROLE[p.role]||p.role)}</span>`).join("")}</span></div>
-      <div class="idents">${idents}</div>
-      <div class="txt">${deskText(d)}</div></div>`;
+      ${open ? `<div class="idents">${idents}</div><div class="txt">${deskText(d)}</div>` : ""}</div>`;
   }).join("");
   document.getElementById("deskRight").innerHTML =
     `<h3 style="margin:0 0 10px;font-family:'Noto Sans KR'">${esc(D.name)} <small style="font-size:13px;color:var(--ink2);font-weight:400">후보 ${D.cards.length}명 · 문서 ${D.docs.length}건</small>
        ${D.undo ? '<button class="btn-reset" style="margin-left:8px" onclick="deskUndo()">마지막 붙이기 되돌리기</button>' : ''}</h3>
-     <div class="desk-cards">${cards}</div>${docs}<div id="deskBar"></div>`;
+     ${deskGuide(D, pendingIds)}
+     <div class="desk-cards">${cards}</div><div id="deskMergeBar"></div>${docs}<div id="deskBar"></div>`;
   if(_deskPick) renderDeskBar();
 }
 
@@ -2164,9 +2182,42 @@ function deskErr(data, fallback){                                              /
   return fallback;
 }
 
-function deskLine(d, tok){                                                     // 식별자가 나온 줄에 함께 있는 이름 (판단 도움)
+function deskLineNames(d, tok){                                                 // 식별자가 나온 줄에 함께 있는 이름들
   const line = (d.text.split("\n").find(l => l.includes(tok)) || "");
-  const names = [...line.matchAll(/<PERSON_[0-9a-f]+>/g)].map(m => _deskRaw[m[0]] || "이름");
+  return [...new Set([...line.matchAll(/<PERSON_[0-9a-f]+>/g)].map(m => _deskRaw[m[0]] || "이름"))];
+}
+
+function deskSettled(d, i){                                                      // 판단할 필요가 없는 식별자인가
+  const owners = i.owner_letters.length === 1 ? [_deskData.name] : i.owner_letters.length ? [] : i.other_owners;
+  if(owners.length !== 1) return false;                                           // 주인이 없거나 여럿이면 판단 필요
+  if(d.rows.length + d.people.length === 1) return true;                          // 문서에 사람이 한 명뿐이면 그 사람 것이 확실
+  const flat = x => String(x).replace(/\s+/g, "");                               // '김 수아' = '김수아'
+  return deskLineNames(d, i.token).map(flat).includes(flat(owners[0]));           // 여럿이면 같은 줄에 주인 이름이 있어야 확실
+}
+
+function deskToggle(docId){                                                       // 문서 펼치기·접기
+  if(_deskOpen.has(docId)) _deskOpen.delete(docId); else _deskOpen.add(docId);
+  renderDesk();
+}
+
+function deskGuide(D, pendingIds){                                                // 이름 맨 위 안내: 무엇을 판단해야 하나
+  const open = D.cards.filter(c => !c.reg_id);
+  const tips = [];
+  if(D.cards.length > 1 && open.length){
+    const depts = [...new Set(D.cards.flatMap(c => c.depts))];
+    tips.push(`후보 <b>${D.cards.map(c => c.letter).join("·")}</b>가 같은 사람인지 정해 주세요 (아직 정하지 않은 후보 ${open.length}명).
+      같은 사람이면 카드의 <b>합치기 선택</b>, 다른 사람이면 <b>별개 인물로 확정</b>.` +
+      (depts.length > 1 ? ` <span style="color:var(--ink2)">참고: 소속이 서로 달라요 (${esc(depts.join(" / "))})</span>` : ""));
+  } else if(open.length){
+    tips.push(`같은 이름의 다른 후보가 없어요. 이 사람으로 맞으면 <b>별개 인물로 확정</b>을 눌러 정리를 끝내세요.`);
+  }
+  if(pendingIds) tips.push(`주인을 정해야 하는 식별자 <b>${pendingIds}개</b>: 펼쳐진 문서의 노란 칩을 보세요.`);
+  if(!tips.length) return '<div class="desk-bar" style="position:static;margin:0 0 12px;border-color:var(--ok)">✓ 이 이름은 더 정할 게 없어요.</div>';
+  return `<div class="desk-bar" style="position:static;margin:0 0 12px;border-color:#e0b64a"><b>판단할 것</b>${tips.map(t => `<div class="why" style="font-size:13.5px;color:var(--ink)">· ${t}</div>`).join("")}</div>`;
+}
+
+function deskLine(d, tok){                                                     // 식별자가 나온 줄에 함께 있는 이름 (판단 도움)
+  const names = deskLineNames(d, tok);
   return `<span class="own" style="background:#eef3f3">같은 줄: ${names.length ? esc([...new Set(names)].join(", ")) : "이름 없음"}</span>`;
 }
 
@@ -2213,9 +2264,52 @@ async function deskAttach(){
   const res = await fetch("/api/admin/person-desk/attach", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)});
   const data = await res.json().catch(() => ({}));
   if(!res.ok){ showAdminToast(deskErr(data, `붙이지 못했어요 (서버 오류 ${res.status}). 서버 터미널의 오류 메시지를 확인해 주세요.`)); return; }
+  _deskJust = {doc: body.origin_doc, token: body.identifier};                       // 다시 그린 뒤에도 어느 칩인지 보이게
   showAdminToast(`붙였어요. 행 ${data.touched}개를 한 사람으로 이었어요.`);
   await loadDeskNames();
-  await openDeskName(_deskData.token);
+  await deskReopen(_deskData.token);
+}
+
+async function deskReopen(token){                                              // 다시 열되 '방금 붙임' 표시는 유지
+  const keep = _deskJust;
+  await openDeskName(token);
+  _deskJust = keep; renderDesk();
+  const n = _deskNames.find(x => x.token === token);
+  if(!n) showAdminToast("이 이름은 정할 후보가 더 없어서 목록에서 빠졌어요. '전체'로 보면 다시 찾을 수 있어요.");
+}
+
+function deskMergeBar(){                                                          // 합치기 선택이 2개 이상이면 사유 입력 바
+  const keys = [...document.querySelectorAll(".desk-mergeck:checked")].map(x => x.value);
+  const bar = document.getElementById("deskMergeBar");
+  if(keys.length < 2){ bar.innerHTML = ""; return; }
+  bar.innerHTML = `<div class="desk-bar" style="position:static;margin:0 0 12px">
+    <b>${keys.map(k => deskDot(k)).join(" + ")}</b> 을(를) 한 사람으로 합칩니다. 공통 식별자 없이 관리자 판단으로 잇는 거라 사유가 꼭 필요해요.
+    <div style="display:flex;gap:8px;margin-top:8px"><input type="text" id="deskMergeNote" placeholder="합치는 사유 (예: IT0063 고객명에 (임직원) 표기, 같은 여신심사팀)" style="flex:1">
+    <button class="btn-primary" onclick="deskMerge()">선택한 후보 합치기</button></div></div>`;
+}
+
+async function deskMerge(){
+  const keys = [...document.querySelectorAll(".desk-mergeck:checked")].map(x => x.value);
+  const note = document.getElementById("deskMergeNote").value.trim();
+  if(!note){ showAdminToast("합치는 사유를 적어 주세요."); return; }
+  const res = await fetch("/api/admin/person-desk/merge", {method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({name_token: _deskData.token, keys, note})});
+  const data = await res.json().catch(() => ({}));
+  if(!res.ok){ showAdminToast(deskErr(data, `합치지 못했어요 (서버 오류 ${res.status}).`)); return; }
+  showAdminToast(`합쳤어요. 행 ${data.touched}개를 한 사람으로 이었어요.`);
+  await loadDeskNames(); await deskReopen(_deskData.token);
+}
+
+async function deskConfirm(key){
+  const note = prompt("이 후보를 같은 이름의 다른 후보와 별개 인물로 확정해요. 메모(선택):", "") ;
+  if(note === null) return;                                                       // 취소
+  const body = {name_token: _deskData.token, key};
+  if(note.trim()) body.note = note.trim();
+  const res = await fetch("/api/admin/person-desk/confirm", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)});
+  const data = await res.json().catch(() => ({}));
+  if(!res.ok){ showAdminToast(deskErr(data, `확정하지 못했어요 (서버 오류 ${res.status}).`)); return; }
+  showAdminToast("별개 인물로 확정했어요.");
+  await loadDeskNames(); await deskReopen(_deskData.token);
 }
 
 async function deskUndo(){
@@ -2223,6 +2317,7 @@ async function deskUndo(){
   const data = await res.json().catch(() => ({}));
   if(!res.ok){ showAdminToast(deskErr(data, "되돌리지 못했어요.")); return; }
   showAdminToast(`되돌렸어요 (행 ${data.restored}개).`);
+  _deskJust = null;
   await loadDeskNames();
   await openDeskName(_deskData.token);
 }

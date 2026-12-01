@@ -174,6 +174,18 @@ class _AttachBody(BaseModel):
     note: str | None = None                               # 메모 (비어 있으면 null 로 와도 된다)
 
 
+class _MergeBody(BaseModel):
+    name_token: str
+    keys: list[str]                                       # 합칠 후보 열쇠 (reg_id 또는 person_id)
+    note: str | None = None                               # 합치는 사유 (필수, 감사 기록)
+
+
+class _ConfirmBody(BaseModel):
+    name_token: str
+    key: str                                              # 별개 인물로 확정할 후보
+    note: str | None = None
+
+
 def make_router(admin_required):
     """app.py 의 admin_required 를 받아 라우터를 만든다 (순환 import 방지)."""
     from starter import clarify, db
@@ -181,15 +193,15 @@ def make_router(admin_required):
     router = APIRouter()
 
     @router.get("/api/admin/person-desk/names")
-    def desk_names(only_ambiguous: bool = Query(True), user: dict = Depends(admin_required)):
-        """이름별 묶음. only_ambiguous: 후보가 2명 이상이거나 확정 안 된 행이 있는 이름만."""
+    def desk_names(view: str = Query("ambiguous"), user: dict = Depends(admin_required)):
+        """이름별 묶음. view: ambiguous(후보 2명 이상이고 아직 정할 후보가 남음) / open(정할 후보가 남은 이름 전부) / all."""
         with db.vault_conn() as conn, conn.cursor() as cur:
             cur.execute("""
                 SELECT p.token, t.normalized,
                        COUNT(*)                                           AS rows,
                        COUNT(DISTINCT COALESCE(p.reg_id, p.person_id))    AS candidates,
                        COUNT(DISTINCT d)                                  AS docs,
-                       SUM((p.resolution_status <> 'resolved')::int)      AS open_rows
+                       COUNT(DISTINCT p.person_id) FILTER (WHERE p.reg_id IS NULL) AS open_rows
                   FROM vault.person_info p
                   LEFT JOIN vault.token_map t ON t.token = p.token
                   CROSS JOIN LATERAL unnest(p.doc_id) AS d
@@ -197,8 +209,10 @@ def make_router(admin_required):
             items = [{"token": tok, "name": name or tok, "rows": rows, "candidates": cand,
                       "docs": docs, "open_rows": open_rows}
                      for tok, name, rows, cand, docs, open_rows in cur.fetchall()]
-        if only_ambiguous:
-            items = [i for i in items if i["candidates"] > 1 or i["open_rows"] > 0]
+        if view == "ambiguous":                           # 같은 이름이 여럿인데 아직 정하지 않은 후보가 남은 이름
+            items = [i for i in items if i["candidates"] > 1 and i["open_rows"] > 0]
+        elif view == "open":                              # 정하지 않은 후보가 남은 이름 전부 (후보 1명 포함)
+            items = [i for i in items if i["open_rows"] > 0]
         items.sort(key=lambda i: (i["name"], i["token"]))             # 가나다순 (한글 코드 순서 = 가나다)
         return {"items": items, "total": len(items)}
 
@@ -281,6 +295,69 @@ def make_router(admin_required):
             plan = _plan(vcur, rcur, body.name_token, body.identifier, body.target_key, body.origin_doc)
         return {k: plan[k] for k in ("label", "docs", "summary", "link_pids", "attach_pids")}
 
+    def _with_reg_members(vcur, rows, touched):
+        """이어지는 후보가 확정 연결(reg_id) 묶음이면, 그 묶음의 다른 이름 행(예: 성 없는 '하늘')도 같이 옮긴다."""
+        regs = {rows[p]["reg_id"] for p in touched if rows[p]["reg_id"]}
+        if regs:
+            vcur.execute("""SELECT person_id, reg_id, token, role, COALESCE(info_label, '{}'), evidence, doc_id,
+                                   resolution_status FROM vault.person_info
+                             WHERE reg_id = ANY(%s) AND NOT (person_id = ANY(%s))""", (list(regs), touched))
+            cols = ("person_id", "reg_id", "token", "role", "info_label", "evidence", "doc_ids", "status")
+            for r in vcur.fetchall():
+                rows[r[0]] = dict(zip(cols, r))
+                touched.append(r[0])
+        return touched
+
+    def _write(vconn, vcur, rconn, rcur, user, rows, touched, target_rows, manual, log_note,
+               attach_pids=(), identifier=None, extra=()):
+        """같은 사람으로 묶어 저장한다 (붙이기·합치기·별개 확정이 함께 쓴다).
+        순서: vault 확정 → look_up·감사 로그. look_up 이 실패하면 vault 를 되돌린다. 되돌리기용 이전 상태를 남긴다."""
+        rcur.execute("SELECT chunk_id, person_id, reg_id, clues FROM rag.look_up WHERE person_id = ANY(%s)", (touched,))
+        snapshot = {"vault": {pid: {"reg_id": rows[pid]["reg_id"], "status": rows[pid]["status"],
+                                    "info_label": list(rows[pid]["info_label"]), "evidence": rows[pid]["evidence"]}
+                              for pid in touched},
+                    "look_up": [list(x) for x in rcur.fetchall()], "new_reg": None}
+        reg_id = next((r["reg_id"] for r in target_rows if r["reg_id"]), None)
+        if not reg_id:                                    # 대상이 아직 확정 연결이 없으면 새로 만든다
+            reg_id = f"reg_{uuid.uuid4()}"
+            vcur.execute("INSERT INTO vault.person_registry (reg_id, reason) VALUES (%s, %s::jsonb)",
+                         (reg_id, json.dumps({"method": "manual_" + manual["action"], "reviewer": user["user_id"],
+                                              "at": manual["at"]})))
+            snapshot["new_reg"] = reg_id
+        for pid in touched:
+            r = rows[pid]
+            info = list(r["info_label"])
+            if pid in attach_pids and identifier and identifier not in info:
+                info.append(identifier)                   # 이 행의 단서에 식별자를 더한다
+            ev = dict(r["evidence"] or {})
+            ev["manual"] = manual                         # 관리자 결정 기록 (규칙 판정과 구분)
+            vcur.execute("""UPDATE vault.person_info SET reg_id = %s, resolution_status = 'resolved',
+                                   info_label = %s, evidence = %s::jsonb WHERE person_id = %s""",
+                         (reg_id, info, json.dumps(ev, ensure_ascii=False), pid))
+        vconn.commit()                                    # vault 먼저 확정: look_up.reg_id 가 새 reg_id 를 참조하므로
+                                                          # (확정 전이면 rag 연결에서 보이지 않아 외래키 오류가 난다)
+        try:
+            rcur.execute("UPDATE rag.look_up SET reg_id = %s WHERE person_id = ANY(%s)", (reg_id, touched))
+            if attach_pids and extra:
+                rcur.execute("""UPDATE rag.look_up SET clues = ARRAY(SELECT DISTINCT unnest(clues || %s::text[]))
+                                 WHERE person_id = ANY(%s)""", (list(extra), list(attach_pids)))
+            rcur.execute("""INSERT INTO audit.person_merge_log (reviewer, target_reg_id, target_person_id, source_person_ids, note)
+                            VALUES (%s, %s, %s, %s, %s)""",
+                         (user["user_id"], reg_id, target_rows[0]["person_id"], touched, log_note))
+            rconn.commit()
+        except Exception as exc:                          # 검색 쪽 쓰기가 실패하면 vault 를 방금 전 상태로 되돌린다
+            rconn.rollback()
+            for pid, v in snapshot["vault"].items():
+                vcur.execute("""UPDATE vault.person_info SET reg_id = %s, resolution_status = %s, info_label = %s,
+                                       evidence = %s::jsonb WHERE person_id = %s""",
+                             (v["reg_id"], v["status"], v["info_label"], json.dumps(v["evidence"], ensure_ascii=False), pid))
+            if snapshot["new_reg"]:
+                vcur.execute("DELETE FROM vault.person_registry WHERE reg_id = %s", (snapshot["new_reg"],))
+            vconn.commit()
+            raise HTTPException(status_code=500, detail=f"검색 색인 갱신 실패로 되돌렸어요: {type(exc).__name__}: {str(exc)[:160]}")
+        _UNDO[user["user_id"]] = snapshot
+        return reg_id
+
     @router.post("/api/admin/person-desk/attach")
     def desk_attach(body: _AttachBody, user: dict = Depends(admin_required)):
         now = datetime.now(timezone.utc).isoformat()
@@ -291,74 +368,63 @@ def make_router(admin_required):
             rows = {r["person_id"]: r for r in plan["rows"]}
             target_rows = [r for r in plan["rows"] if _key(r) == body.target_key]
             touched = sorted(set(plan["link_pids"]) | set(plan["attach_pids"]) | {r["person_id"] for r in target_rows})
-            # 이어지는 후보가 확정 연결(reg_id) 묶음이면, 그 묶음의 다른 이름 행(예: 성 없는 '하늘')도 같이 옮긴다
-            regs = {rows[p]["reg_id"] for p in touched if rows[p]["reg_id"]}
-            if regs:
-                vcur.execute("""SELECT person_id, reg_id, token, role, COALESCE(info_label, '{}'), evidence, doc_id,
-                                       resolution_status FROM vault.person_info
-                                 WHERE reg_id = ANY(%s) AND NOT (person_id = ANY(%s))""", (list(regs), touched))
-                cols = ("person_id", "reg_id", "token", "role", "info_label", "evidence", "doc_ids", "status")
-                for r in vcur.fetchall():
-                    rows[r[0]] = dict(zip(cols, r))
-                    touched.append(r[0])
-            # 되돌리기용 이전 상태 (vault 행 + look_up 행)
-            rcur.execute("SELECT chunk_id, person_id, reg_id, clues FROM rag.look_up WHERE person_id = ANY(%s)", (touched,))
-            look_before = [list(x) for x in rcur.fetchall()]
-            snapshot = {"vault": {pid: {"reg_id": rows[pid]["reg_id"], "status": rows[pid]["status"],
-                                        "info_label": list(rows[pid]["info_label"]), "evidence": rows[pid]["evidence"]}
-                                  for pid in touched},
-                        "look_up": look_before, "new_reg": None}
-
-            reg_id = target_rows[0]["reg_id"]
-            if not reg_id:                                # 대상이 아직 확정 연결이 없으면 새로 만든다
-                reg_id = f"reg_{uuid.uuid4()}"
-                vcur.execute("INSERT INTO vault.person_registry (reg_id, reason) VALUES (%s, %s::jsonb)",
-                             (reg_id, json.dumps({"method": "manual_attach", "reviewer": user["user_id"], "at": now})))
-                snapshot["new_reg"] = reg_id
-            manual = {"by": user["user_id"], "at": now, "identifier": body.identifier, "label": plan["label"],
-                      "origin_doc": body.origin_doc}
-            for pid in touched:
-                r = rows[pid]
-                info = list(r["info_label"])
-                if pid in plan["attach_pids"] and body.identifier not in info:
-                    info.append(body.identifier)          # 이 행의 단서에 식별자를 더한다
-                ev = dict(r["evidence"] or {})
-                ev["manual"] = manual                     # 관리자 결정 기록 (규칙 판정과 구분)
-                vcur.execute("""UPDATE vault.person_info SET reg_id = %s, resolution_status = 'resolved',
-                                       info_label = %s, evidence = %s::jsonb WHERE person_id = %s""",
-                             (reg_id, info, json.dumps(ev, ensure_ascii=False), pid))
-            # 검색 쪽 look_up: 같은 사람 연결 + 단서 토큰(전화면 끝자리 토큰도)
-            extra = [body.identifier]
+            touched = _with_reg_members(vcur, rows, touched)
+            extra = [body.identifier]                     # 검색 쪽 단서 토큰 (전화면 끝자리 토큰도)
             if plan["label"] == "PHONE_NUMBER":
                 vcur.execute("SELECT normalized FROM vault.token_map WHERE token = %s", (body.identifier,))
                 digits = "".join(ch for ch in str((vcur.fetchone() or [""])[0]) if ch.isdigit())
                 if len(digits) >= 4:
                     extra.append(clarify.phone_tail_token(digits[-4:]))
-            vconn.commit()                                # vault 먼저 확정: look_up.reg_id 가 새 reg_id 를 참조하므로
-                                                          # (확정 전이면 rag 연결에서 보이지 않아 외래키 오류가 난다)
-            try:
-                rcur.execute("UPDATE rag.look_up SET reg_id = %s WHERE person_id = ANY(%s)", (reg_id, touched))
-                if plan["attach_pids"]:
-                    rcur.execute("""UPDATE rag.look_up SET clues = ARRAY(SELECT DISTINCT unnest(clues || %s::text[]))
-                                     WHERE person_id = ANY(%s)""", (extra, plan["attach_pids"]))
-                rcur.execute("""INSERT INTO audit.person_merge_log (reviewer, target_reg_id, target_person_id, source_person_ids, note)
-                                VALUES (%s, %s, %s, %s, %s)""",
-                             (user["user_id"], reg_id, target_rows[0]["person_id"], touched,
-                              f"인물 정리: 식별자 붙이기 {plan['label']} {body.identifier} ({body.origin_doc})"
-                              + (f" - {body.note}" if body.note else "")))
-                rconn.commit()
-            except Exception as exc:                      # 검색 쪽 쓰기가 실패하면 vault 를 방금 전 상태로 되돌린다
-                rconn.rollback()
-                for pid, v in snapshot["vault"].items():
-                    vcur.execute("""UPDATE vault.person_info SET reg_id = %s, resolution_status = %s, info_label = %s,
-                                           evidence = %s::jsonb WHERE person_id = %s""",
-                                 (v["reg_id"], v["status"], v["info_label"], json.dumps(v["evidence"], ensure_ascii=False), pid))
-                if snapshot["new_reg"]:
-                    vcur.execute("DELETE FROM vault.person_registry WHERE reg_id = %s", (snapshot["new_reg"],))
-                vconn.commit()
-                raise HTTPException(status_code=500, detail=f"검색 색인 갱신 실패로 되돌렸어요: {type(exc).__name__}: {str(exc)[:160]}")
-        _UNDO[user["user_id"]] = snapshot
+            manual = {"action": "attach", "by": user["user_id"], "at": now, "identifier": body.identifier,
+                      "label": plan["label"], "origin_doc": body.origin_doc, "note": body.note}
+            reg_id = _write(vconn, vcur, rconn, rcur, user, rows, touched, target_rows, manual,
+                            f"인물 정리: 식별자 붙이기 {plan['label']} {body.identifier} ({body.origin_doc})"
+                            + (f" - {body.note}" if body.note else ""),
+                            attach_pids=plan["attach_pids"], identifier=body.identifier, extra=extra)
         return {"ok": True, "reg_id": reg_id, "summary": plan["summary"], "touched": len(touched)}
+
+    @router.post("/api/admin/person-desk/merge")
+    def desk_merge(body: _MergeBody, user: dict = Depends(admin_required)):
+        """식별자 근거 없이 관리자 판단으로 후보 여러 명을 한 사람으로 합친다 (사유 필수)."""
+        if len(set(body.keys)) < 2:
+            raise HTTPException(status_code=400, detail="합칠 후보를 2명 이상 고르세요.")
+        if not (body.note or "").strip():
+            raise HTTPException(status_code=400, detail="합치는 사유를 적어 주세요 (감사 기록에 남아요).")
+        now = datetime.now(timezone.utc).isoformat()
+        with db.vault_conn() as vconn, vconn.cursor() as vcur, db.rag_conn() as rconn, rconn.cursor() as rcur:
+            name_rows = _load_name_rows(vcur, body.name_token)
+            keys = {_key(r) for r in name_rows}
+            if not set(body.keys) <= keys:
+                raise HTTPException(status_code=400, detail="이 이름에 없는 후보가 있습니다.")
+            sel = [r for r in name_rows if _key(r) in body.keys]
+            uniq = {t for r in sel for t in r["info_label"] if _label(t) in UNIQUE_LABELS}
+            if len(uniq) > 1:                             # 주민번호가 서로 다른 후보는 합치지 않는다
+                raise HTTPException(status_code=409, detail="주민등록번호가 서로 다른 후보는 합칠 수 없어요.")
+            target_key = next((k for k in body.keys if k.startswith("reg_")), body.keys[0])   # 이미 확정 연결이 있으면 그쪽으로
+            rows = {r["person_id"]: r for r in name_rows}
+            target_rows = [r for r in sel if _key(r) == target_key]
+            touched = _with_reg_members(vcur, rows, sorted(r["person_id"] for r in sel))
+            manual = {"action": "merge", "by": user["user_id"], "at": now, "keys": list(body.keys), "note": body.note}
+            reg_id = _write(vconn, vcur, rconn, rcur, user, rows, touched, target_rows, manual,
+                            f"인물 정리: 후보 합치기 {len(body.keys)}명 - {body.note}")
+        return {"ok": True, "reg_id": reg_id, "touched": len(touched)}
+
+    @router.post("/api/admin/person-desk/confirm")
+    def desk_confirm(body: _ConfirmBody, user: dict = Depends(admin_required)):
+        """이 후보는 같은 이름의 다른 후보와 '별개 인물'로 확정한다 (확정 연결 reg_id 를 만들어 정리 끝으로 표시)."""
+        now = datetime.now(timezone.utc).isoformat()
+        with db.vault_conn() as vconn, vconn.cursor() as vcur, db.rag_conn() as rconn, rconn.cursor() as rcur:
+            name_rows = _load_name_rows(vcur, body.name_token)
+            sel = [r for r in name_rows if _key(r) == body.key]
+            if not sel:
+                raise HTTPException(status_code=400, detail="이 이름에 없는 후보입니다.")
+            if all(r["reg_id"] for r in sel):
+                raise HTTPException(status_code=400, detail="이미 확정된 후보예요.")
+            rows = {r["person_id"]: r for r in name_rows}
+            manual = {"action": "confirm", "by": user["user_id"], "at": now, "note": body.note}
+            reg_id = _write(vconn, vcur, rconn, rcur, user, rows, [r["person_id"] for r in sel], sel, manual,
+                            "인물 정리: 별개 인물로 확정" + (f" - {body.note}" if body.note else ""))
+        return {"ok": True, "reg_id": reg_id}
 
     @router.post("/api/admin/person-desk/undo")
     def desk_undo(user: dict = Depends(admin_required)):
