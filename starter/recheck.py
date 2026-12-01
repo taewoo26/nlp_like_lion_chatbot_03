@@ -12,7 +12,9 @@
     search_only       : 문서 조각 (LLM 답변 없음)
     clarify           : 문서 조각만 (되묻기 문구는 시스템 고정 문장). 인물 되묻기(ask_person)는 문서를 함께 돌려준다.
     no_result, 문서 없는 clarify : 재검사하지 않음 (query_log 의 recheck_* NULL)
-- 탐지: RECHECK_DETECTOR = split_v3(기본, 적재와 같은 탐지기) | union(재현율 우선, 같은 모델의 결과를 모두 합침).
+- 탐지: RECHECK_DETECTOR = veil_ex(기본) | split_v3(적재와 같은 탐지기) | union(재현율 우선, 같은 모델의 결과를 모두 합침).
+  veil_ex = Veil + 제외 규칙 (detection/veil_ex.py). 2026-11-30 split_v3 에서 교체: 적재·질문 가명처리와 같은 탐지기로는
+  그 탐지기가 놓친 것을 다시 놓치기 때문이다 (통합 테스트 ITQ012). 비교 근거는 experiments/recheck/eval_candidates (cand_v2~v4).
   행정구역 이름 오탐 제거(pii_pipeline.drop_region_names)는 적재와 같다.
 - 이미 가린 구간(가명 토큰 <LABEL_hex>, [운전면허번호 비공개], [개인정보])과 겹치는 탐지는 버린다.
 - 지역만 있는 주소('대구 수성구')는 적재 때도 원문으로 남기므로 적발로 보지 않는다.
@@ -50,7 +52,7 @@ SNIPPET_CHARS = 180      # 화면·API 로 나가는 문서 조각 길이 (servi
 WINDOW_CHARS = None      # 문서 재검사 범위 (None = 조각 전체. 숫자를 넣으면 앞 N자만 검사하고 chunk_text 도 그 길이까지만)
 BLOCKED_MESSAGE = "보호가 필요한 개인정보가 포함되어 답변을 표시하지 않았습니다. 관리자에게 문의해 주세요."
 DEFAULT_BLOCK_LABELS = "resident_registration_number,card_number,account_number"
-POLICIES = ("split_v3", "union")
+POLICIES = ("veil_ex", "split_v3", "union")
 
 # 재검사에서만 이름으로 잡힌 일반 단어 (근거를 함께 적는다)
 NOT_NAMES = frozenset({
@@ -81,7 +83,7 @@ def block_labels():
 
 
 def _policy():
-    policy = (config.env("RECHECK_DETECTOR", "split_v3") or "split_v3").strip()
+    policy = (config.env("RECHECK_DETECTOR", "veil_ex") or "veil_ex").strip()
     if policy not in POLICIES:
         raise ValueError(f"RECHECK_DETECTOR 는 {' 또는 '.join(POLICIES)} 여야 합니다: {policy}")
     return policy
@@ -89,6 +91,10 @@ def _policy():
 
 @lru_cache(maxsize=None)
 def _detector(policy):
+    if policy == "veil_ex":
+        from detection.veil_ex import VeilExDetector
+        base = pii_pipeline._detector()
+        return VeilExDetector(getattr(base, "model2", None))   # 적재 탐지기의 Veil 인스턴스를 같이 씀 (모델을 두 번 올리지 않음)
     if policy == "split_v3":
         return pii_pipeline._detector()          # 적재와 같은 인스턴스 (모델을 두 번 올리지 않음)
     from detection.combo import ComboDetector

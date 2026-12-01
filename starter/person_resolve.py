@@ -34,8 +34,9 @@ registry 행 = {"reg_id", "reason", "merged_into", ...}. merged_into 는 DB 에�
 v3 (PERSON_RULES=v3, 기본 v1 — v1 이면 아래 내용은 적용되지 않는다)
   - 추정(mid) 연결에도 reg_id 를 준다. evidence.level 은 mid 로 남고, registry.reason.confidence 는
     high 근거가 하나라도 있으면 high, 아니면 mid. registry.reason.path = "doc" (문서 간 연결).
-  - M9  같은 이름 토큰 + 이름 옆 부서가 같음(evidence.dept, person_candidates 가 남김) → mid.
-        같은 부서·같은 이름 후보가 서로 다른 사람 2명 이상이면 잇지 않고 검토로.
+  - 부서(evidence.dept, person_candidates 가 남긴 이름 옆 부서)는 '다른 사람' 근거로만 쓴다.
+        부서가 같다는 것은 같은 사람 근거가 아니다 (같은 부서 동명이인 가능, 2026-11-30 기업 담당자 피드백).
+        그래서 예전 M9(이름 + 같은 부서 → 추정)는 없앴다. 같은 부서 쌍은 부서 정보가 없는 쌍과 똑같이 M7·M8 로 판정한다.
   - M7  같은 이름 토큰 + 같은 역할 그룹, M8  같은 이름 토큰 + 다른 사람 근거 없음 → mid.
         부서가 서로 다르면 M7·M8 로 잇지 않는다.
   - N9  동명이인 방어: 같은 이름 토큰의 행들 사이에 not_same_as(N1~N7)·N1~N4·부서 다름·같은 문서 안 분리가
@@ -155,7 +156,7 @@ class PersonResolver:
         self.link_unique = _env_on("PERSON_LINK_UNIQUE") if link_unique is None else link_unique   # M5
         self.link_given = _env_on("PERSON_LINK_GIVEN") if link_given is None else link_given       # M6
         self.version = rules_version(version)
-        self.v3 = self.version == "v3"                                                              # M9·구성원 충돌
+        self.v3 = self.version == "v3"                                                              # 구성원 충돌
         self.name_only = self.v3 if name_only is None else (self.v3 and name_only)   # M7·M8 (실험용 인자)
         self.mid_reg = mid_reg_default(self.version) if mid_reg is None else mid_reg                # mid 도 reg_id
         self._name_conflict = set()                    # N9: 동명이인 가능성이 있는 이름 토큰
@@ -237,8 +238,6 @@ class PersonResolver:
         self._link_all(a, highs, "high")
         self._stage_m1(a, same)
         self._stage_m3(a, same)
-        if self.v3:
-            self._stage_dept(a, same)
         if self.name_only:
             self._stage_name(a, same)
         self._stage_given(a, cross)
@@ -295,19 +294,6 @@ class PersonResolver:
         elif shared:
             self._link(a, shared[0], "mid", "M1", [b["person_id"] for b in shared])
 
-    def _stage_dept(self, a, same):
-        """M9 (v3): 같은 이름 + 이름 옆 부서가 같음 → 추정. 그런 후보가 서로 다른 사람 2명 이상이면 검토."""
-        da = self._dept_of(a)
-        if not da:
-            return
-        own = self._own(a)
-        hits = [b for b in same if b["person_id"] not in own and not self._blocked(a, b) and self._dept_of(b) == da]
-        persons = {self._pkey(b) for b in hits}
-        if len(persons) > 1:
-            self._add_review(a, "M9", hits, "같은 이름·같은 부서의 후보가 2명 이상")
-        elif hits:
-            self._link(a, hits[0], "mid", "M9", [b["person_id"] for b in hits])
-
     def _member_conflict(self, a, b):
         """v3: a 묶음과 b 묶음의 구성원(다른 문서) 사이에 N1~N4 가 있는가."""
         ga, gb = self._soft_members(a), self._soft_members(b)
@@ -324,7 +310,7 @@ class PersonResolver:
             if b["person_id"] in own or self._blocked(a, b):
                 continue
             db = self._dept_of(b)
-            if da and db and da != db:                 # 부서가 다르면 약한 근거로 잇지 않음
+            if da and db and da != db:                 # 부서가 다르면 잇지 않음 (같은 부서는 근거로 쓰지 않음: 중립)
                 continue
             key = self._pkey(b)
             if key in seen or key == self._pkey(a):

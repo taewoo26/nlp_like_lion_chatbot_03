@@ -237,7 +237,7 @@ def build_doc_candidates(doc_id, original, masked, records, chunks, rules, id_fa
     links = []
     norms = [clusters[i][0]["norm"] for i in range(len(rows))]
     depts = [next((d for d in (_dept(original, x) for x in members) if d), None) for members in clusters]
-    for row, dept in zip(rows, depts):                   # 문서 간 비교(v3 M9)에 쓰도록 이름 옆 부서를 남긴다
+    for row, dept in zip(rows, depts):                   # 문서 간 비교(v3 부서 다름 판정)에 쓰도록 이름 옆 부서를 남긴다
         if dept:
             row["evidence"]["dept"] = dept
     affils = [{a[0] for a in (_affil(original, x) for x in members) if a} for members in clusters]
