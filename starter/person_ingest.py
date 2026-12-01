@@ -96,6 +96,20 @@ def assign_created_times(cur, rows, table, id_column):
             row['created_at'] = latest
 
 
+def add_phone_tails(look_up, mapping):
+    """look_up.clues 에 전화번호 끝자리 토큰을 더한다 (대화 ITM01 '끝자리가 4083인 분이요').
+    검증(check_look_up: clues == info_label)이 끝난 뒤 저장 직전에 부른다. 원문 번호는 저장하지 않고 HMAC 토큰만 넣는다."""
+    from .clarify import phone_tail_token                       # 질문 쪽과 같은 함수로 만든다
+    for row in look_up:                                         # look_up 행마다
+        tails = []                                              # 이 행에 더할 끝자리 토큰
+        for t in row.get("clues") or []:                        # 귀속된 식별자 토큰마다
+            info = mapping.get(t) or {}                         # 토큰의 종류·정규화 값
+            digits = "".join(ch for ch in str(info.get("normalized") or "") if ch.isdigit())   # 숫자만
+            if (info.get("label") or "").lower() == "phone_number" and len(digits) >= 4:      # 전화번호면
+                tails.append(phone_tail_token(digits[-4:]))     # 뒤 4자리로 끝자리 토큰
+        row["clues"] = sorted(set(row.get("clues") or []) | set(tails))   # 기존 단서 + 끝자리 토큰
+
+
 def save_resolution(cur, result):
     """DDL(03_person_dict.sql) 그대로 저장한다. 커밋은 호출자 책임.
 
@@ -132,8 +146,8 @@ def save_resolution(cur, result):
                      json.dumps(row['evidence']), row['reg_id'], row['resolution_status'], row['created_at']))
     # 전체 후보의 검증된 스냅샷. 검색에는 커밋 전의 이전 상태 또는 새 상태만 보인다.
     cur.execute('DELETE FROM rag.look_up')
-    cur.executemany("""INSERT INTO rag.look_up (chunk_id, person_id, token, reg_id, role)
-                       VALUES (%(chunk_id)s, %(person_id)s, %(token)s, %(reg_id)s, %(role)s)""",
+    cur.executemany("""INSERT INTO rag.look_up (chunk_id, person_id, token, reg_id, role, clues)
+                       VALUES (%(chunk_id)s, %(person_id)s, %(token)s, %(reg_id)s, %(role)s, %(clues)s)""",
                     result['look_up'])
 
 
@@ -155,6 +169,7 @@ def store(cur, chunks, mapping, result, *, reset=False):
     cur.executemany(INSERT_SQL, chunks)
     _, _, all_mapping = load_state(cur)
     validate_resolution(cur, result, all_mapping)
+    add_phone_tails(result['look_up'], all_mapping)   # 검증 뒤에 끝자리 토큰을 더한다
     save_resolution(cur, result)
 
 
@@ -224,6 +239,7 @@ def rejudge():
         result = PersonResolver(rows, registry, mapping, role_group=rules.role_group,
                                 links=persisted_links(rows)).resolve(rejudge_unresolved=True)
         validate_resolution(cur, result, mapping)
+        add_phone_tails(result['look_up'], mapping)   # 검증 뒤에 끝자리 토큰을 더한다
         save_resolution(cur, result)
     return result
 

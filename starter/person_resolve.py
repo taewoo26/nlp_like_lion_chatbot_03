@@ -39,6 +39,8 @@ v3 (PERSON_RULES=v3, 기본 v1 — v1 이면 아래 내용은 적용되지 않�
         그래서 예전 M9(이름 + 같은 부서 → 추정)는 없앴다. 같은 부서 쌍은 부서 정보가 없는 쌍과 똑같이 M7·M8 로 판정한다.
   - M7  같은 이름 토큰 + 같은 역할 그룹, M8  같은 이름 토큰 + 다른 사람 근거 없음 → mid.
         부서가 서로 다르면 M7·M8 로 잇지 않는다.
+        두 행에 전화번호가 있는데 하나도 겹치지 않아도 M7·M8 로 잇지 않는다 (같은 이름 고객 두 명 오병합 방지,
+        통합 테스트 PS03·PS04). 다른 사람 판정(N)으로 기록하지는 않는다 (번호를 바꾼 같은 사람일 수 있으므로).
   - N9  동명이인 방어: 같은 이름 토큰의 행들 사이에 not_same_as(N1~N7)·N1~N4·부서 다름·같은 문서 안 분리가
         하나라도 있으면 그 이름은 M7·M8 을 쓰지 않는다 (판정 시작 때 전체 행으로 한 번 계산).
   - 구성원 충돌 확인: 두 묶음을 잇기 전에 양쪽 구성원 쌍(다른 문서) 중 하나라도 N1~N4 이면 잇지 않고 검토(N8).
@@ -312,6 +314,8 @@ class PersonResolver:
             db = self._dept_of(b)
             if da and db and da != db:                 # 부서가 다르면 잇지 않음 (같은 부서는 근거로 쓰지 않음: 중립)
                 continue
+            if self._phones_differ(a, b):              # 두 행 모두 전화번호가 있는데 겹치는 번호가 없으면
+                continue                               # 이름만 같다는 이유(M7·M8)로는 잇지 않음 (같은 이름 고객 두 명 오병합 방지)
             key = self._pkey(b)
             if key in seen or key == self._pkey(a):
                 continue
@@ -648,6 +652,13 @@ class PersonResolver:
         key = self._pkey(row)
         return [r for r in self.rows if self._pkey(r) == key]
 
+    def _phones_differ(self, a, b):
+        """v3 M7·M8 제한: 두 행(a, b)에 모두 전화번호가 있는데 하나도 겹치지 않는가.
+        묶음 전체가 아니라 두 행만 본다. 묶음으로 보면 '이전 번호 → 새 번호'로 바꾼 같은 사람(PS14)까지
+        끊어지기 때문이다 (두 번호가 함께 적힌 변경 문서가 다리 역할을 해야 이어진다)."""
+        pa, pb = self._tok(a, {"phone_number"}), self._tok(b, {"phone_number"})   # 두 행의 전화번호 토큰
+        return bool(pa and pb and not pa & pb)                                    # 둘 다 있고 겹치는 게 없으면 True
+
     def _conflict(self, a, b):
         """a 쪽 묶음과 b 쪽 묶음(확정 reg_id + 추정 연결) 사이에 not_same_as 가 있는가 (N8)."""
         ga, gb = self._soft_members(a), self._soft_members(b)
@@ -696,14 +707,17 @@ def _default_role_group():
 
 
 def build_look_up(rows):
-    """rag.look_up 행: 분석이 끝난(resolved·unresolved) 후보 × 후보가 나온 청크. pending 은 넣지 않는다."""
+    """rag.look_up 행: 분석이 끝난(resolved·unresolved) 후보 × 후보가 나온 청크. pending 은 넣지 않는다.
+    clues 는 그 후보에게 귀속된 식별자 토큰(info_label)이다. 원문이 아니라 가명 토큰이라 rag 쪽에 둔다.
+    검색이 '이 전화번호를 가진 사람'으로 후보를 좁힐 때 쓴다 (한 문서의 동명이인 A·B 구분, CLR-02)."""
     out = []
     for r in rows:
         if r["resolution_status"] == "pending":
             continue
         for chunk_id in r["evidence"].get("chunk_ids", []):
             out.append({"chunk_id": chunk_id, "person_id": r["person_id"], "token": r["token"],
-                        "reg_id": r["reg_id"], "role": r["role"]})
+                        "reg_id": r["reg_id"], "role": r["role"],
+                        "clues": sorted(r.get("info_label") or [])})   # 이 후보의 식별자 토큰 (정렬해 두면 비교가 쉬움)
     return out
 
 
@@ -731,6 +745,8 @@ def check_look_up(rows, look_up, chunks):
         for col in ("token", "reg_id", "role"):
             if l[col] != r[col]:
                 raise ValueError(f"{r['person_id']}: look_up.{col} 이 person_info 와 다름")
+        if sorted(l.get("clues") or []) != sorted(r.get("info_label") or []):   # 단서 토큰도 원본과 같아야 함
+            raise ValueError(f"{r['person_id']}: look_up.clues 가 person_info.info_label 과 다름")
         if l["chunk_id"] not in chunk_doc:
             raise ValueError(f"{r['person_id']}: 없는 청크 {l['chunk_id']}")
         if chunk_doc[l["chunk_id"]] != r["doc_id"]:

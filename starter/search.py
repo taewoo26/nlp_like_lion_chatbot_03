@@ -178,6 +178,7 @@ def search(query, k=10, conn=None, with_meta=False, reg_id=None, context=None, s
     else:
         masked_q, q_tokens = mask_query(query)
         q_records = []
+    masked_q = clarify.mask_phone_tail(masked_q)                      # '끝자리 4083' 의 숫자도 토큰으로 (LLM·로그에 원문 X)
     merged = None                                                     # 이어받기 결과
     if context:                                                       # 직전 재질문이 있으면
         merged = clarify.merge_query(context["masked_query"], context.get("query_tokens") or [],
@@ -259,7 +260,8 @@ def _search_masked(query, k, conn, with_meta, dict_on, masked_q, q_tokens, q_rec
             else:
                 candidates = person_candidates(cur, q_records, candidate_roles, meta, scope) if dict_on else {}
                 if meta["ask_person"]:                                   # CLR-02 후보가 여러 명이면
-                    _narrow_candidates(cur, candidates, q_tokens, regions, candidate_roles, meta, scope)   # 다른 조건(번호·주소·지역)으로 좁혀 본다
+                    _narrow_candidates(cur, candidates, q_tokens, regions, candidate_roles, meta, scope,
+                                       tails=clarify.tail_tokens(masked_q))   # 다른 조건(번호·끝자리·주소·지역)으로 좁혀 본다
             # 후보가 없을 때만 종료한다. 여러 후보의 검색 결과는 유지하고 답변 단계에서 보류한다.
             if dict_on and any(not c for c in candidates.values()):
                 empty = [t for t, c in candidates.items() if not c]           # 후보가 0명인 이름 토큰
@@ -396,14 +398,20 @@ REGION_SQL = """EXISTS (
                     )"""   # 지역 조건 (검색과 진단이 같은 SQL 을 쓴다)
 
 
-def _narrow_candidates(cur, candidates, q_tokens, regions, roles, meta, scope=None):
+def _narrow_candidates(cur, candidates, q_tokens, regions, roles, meta, scope=None, tails=()):
     """CLR-02 보충 질문: 이름 말고 다른 조건(전화번호·주소 등 토큰, 지역)이 있으면 그 조건을 만족하는
     문서에 나오는 후보만 남긴다. 한 명으로 좁혀지면 그 사람의 청크만 검색하고 되묻지 않는다.
 
     다른 조건이 없으면 아무것도 하지 않는다 (상위 k개 문서만 보고 좁히면 다른 사람을 고를 수 있으므로
-    반드시 '조건을 만족하는 모든 문서' 기준으로 센다)."""
-    others = [t for t in q_tokens if not t.startswith("<PERSON_")]   # 이름이 아닌 식별자 토큰
-    if not others and not regions:                  # 좁힐 조건이 없으면
+    반드시 '조건을 만족하는 모든 문서' 기준으로 센다).
+
+    문서 기준으로 좁혀도 여러 명이면(한 문서에 동명이인이 같이 나오는 경우), 질문의 식별자 토큰을 모두
+    자기 단서(look_up.clues)로 가진 후보가 딱 한 명일 때만 그 사람으로 좁힌다. 단서 귀속은 적재 때
+    '같은 줄에 이름이 하나뿐'처럼 확실한 경우에만 하므로, 애매하면 단서가 없어 예전처럼 되묻는다.
+    tails: 질문의 전화번호 끝자리 토큰 (clarify.mask_phone_tail). 문서 본문에는 없으므로 사람 단서로만 비교한다."""
+    others = [t for t in q_tokens if not t.startswith("<PERSON_")]   # 이름이 아닌 식별자 토큰 (문서 본문에도 있는 토큰)
+    ident = others + [t for t in tails if t not in others]   # 사람 단서와 비교할 식별자 (끝자리 토큰은 사람 단서에만 있음)
+    if not ident and not regions:                   # 좁힐 조건이 없으면
         return                                      # 그대로 되묻는다
     cond, params = [], []                           # 같은 문서 안에 있어야 할 조건들
     for t in others:                                # 식별자: 같은 문서의 어느 청크에든 있으면 통과 (검색과 같은 기준)
@@ -420,12 +428,21 @@ def _narrow_candidates(cur, candidates, q_tokens, regions, roles, meta, scope=No
     for token, chunks in list(candidates.items()):  # 이름 토큰마다
         if meta["person_candidates"].get(token, 0) <= 1:   # 이미 한 명이면
             continue                                # 건드리지 않음
-        cur.execute(f"""SELECT DISTINCT COALESCE(l.reg_id, l.person_id), l.chunk_id
+        cur.execute(f"""SELECT DISTINCT COALESCE(l.reg_id, l.person_id), l.chunk_id, l.clues
             FROM rag.look_up AS l JOIN rag.chunks AS chunks ON chunks.chunk_id = l.chunk_id
             WHERE l.token = %s AND (%s::text[] = '{{}}' OR l.role = ANY(%s::text[]){_UNKNOWN_ROLE_SQL().replace('role', 'l.role')})
-              AND {' AND '.join(cond)}""", (token, list(roles), list(roles), *params))   # 조건을 만족하는 문서의 후보만
-        rows = cur.fetchall()                       # (후보, 청크)
+              AND {' AND '.join(cond) or 'TRUE'}""", (token, list(roles), list(roles), *params))   # 조건을 만족하는 문서의 후보만
+                                                    # (끝자리만 있는 질문은 문서 조건이 없으므로 TRUE: 사람 단서로만 좁힘)
+        rows = cur.fetchall()                       # (후보, 청크, 그 후보의 식별자 토큰)
         ids = {r[0] for r in rows}                  # 남은 후보
+        only_tail = not others and not regions      # 끝자리만 있어 문서 조건이 없었는지 (그러면 사람 단서로만 판단)
+        if ident and (len(ids) > 1 or only_tail):   # 같은 문서에 같은 이름이 여럿 남았거나 끝자리만 있으면
+            own = {r[0] for r in rows if set(ident) <= set(r[2] or ())}   # 질문의 식별자를 모두 '자기 단서'로 가진 후보만
+            if len(own) == 1:                       # 그런 후보가 딱 한 명일 때만 좁힌다
+                rows = [r for r in rows if r[0] in own]   # 그 사람의 행만 남김
+                ids = own                           # 남은 후보 = 그 한 명
+            elif only_tail:                         # 끝자리만으로는 0명·여러 명이면
+                ids = own                           # 좁히지 않고 예전처럼 되묻기
         if len(ids) == 1:                           # 한 명으로 좁혀지면
             candidates[token] = sorted({r[1] for r in rows})   # 그 사람의 청크만 검색
             meta["person_candidates"][token] = 1    # 후보 수 갱신

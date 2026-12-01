@@ -60,8 +60,10 @@ CREATE TABLE IF NOT EXISTS rag.look_up (
     token      TEXT NOT NULL REFERENCES vault.token_map (token),
     reg_id     TEXT          REFERENCES vault.person_registry (reg_id) ON DELETE SET NULL,
     role       TEXT,                                          -- rag.role_master.role_code
+    clues      TEXT[]        NOT NULL DEFAULT '{}',           -- 귀속된 식별자 토큰(info_label 사본) + 전화번호 끝자리 토큰
     PRIMARY KEY (chunk_id, person_id)
 );
+ALTER TABLE rag.look_up ADD COLUMN IF NOT EXISTS clues TEXT[] NOT NULL DEFAULT '{}';   -- 예전 DB 에도 칸을 추가
 ALTER TABLE rag.look_up OWNER TO rag_user;
 CREATE INDEX IF NOT EXISTS look_up_person_id ON rag.look_up (person_id);
 CREATE INDEX IF NOT EXISTS look_up_token     ON rag.look_up (token);
@@ -90,3 +92,4 @@ COMMENT ON COLUMN rag.look_up.chunk_id IS '후보가 실제 등장한 청크';
 COMMENT ON COLUMN rag.look_up.token IS '이름 토큰 (HMAC)';
 COMMENT ON COLUMN rag.look_up.reg_id IS '확정 인물 ID. 미확정이면 NULL';
 COMMENT ON COLUMN rag.look_up.role IS '인물 역할';
+COMMENT ON COLUMN rag.look_up.clues IS '이 후보에게 귀속된 식별자 토큰과 전화번호 끝자리 토큰 (HMAC, 원문 아님). 동명이인 좁히기에 사용';

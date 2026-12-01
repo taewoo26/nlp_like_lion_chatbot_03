@@ -144,10 +144,42 @@ def withheld_hint(n_docs):
 import re as _re                                  # 토큰 찾기용
 
 MERGE_CODES = frozenset({"ask_region", "ask_doc_type", "ask_person",
-                         "person", "role", "region", "token", "unknown"})   # 이어받을 수 있는 직전 재질문 원인
+                         "person", "role", "region", "token", "unknown",
+                         "withheld"})                 # 이어받을 수 있는 직전 재질문 원인. withheld: '그 고객' 처럼 대상을 몰라
+                                                      # 답을 보류한 뒤 '<이름> 고객이요' 로 보충하는 경우 (대화 ITM04)
+                                                      # 조각일 때만 합치므로(is_fragment) 보류 뒤의 새 질문은 그대로 새 질문이다
 MERGE_WINDOW_MIN = 10                             # 직전 재질문 후 이 시간(분)이 지나면 이어받지 않는다
 _TOKEN_RE = _re.compile(r"<[A-Z_]+_[0-9A-Za-z]+>")  # 가명 토큰 (<PHONE_NUMBER_ab12>)
 _TAIL = ("이에요", "예요", "입니다", "이요", "요")   # '고객이요', '서울이요' 같은 말끝
+
+
+# ---------------------------------------------------------------- 전화번호 끝자리 (대화 ITM01: '끝자리가 4083인 분이요')
+# 문서의 전화번호는 번호 전체를 HMAC 한 토큰이라 뒤 4자리만으로는 비교할 수 없다. 그래서
+#   적재: 사람에게 귀속된 전화번호마다 '끝자리 토큰'을 만들어 rag.look_up.clues 에 같이 넣고 (person_ingest)
+#   질문: '끝자리 ○○○○' 의 숫자를 같은 방식의 토큰으로 바꾼다 (이 숫자는 LLM·감사 로그에 원문으로 가지 않음).
+# 끝자리 토큰은 동명이인 좁히기(search._narrow_candidates)에만 쓴다. 문서 본문에는 없으므로 검색 토큰(q_tokens)에 넣지 않는다.
+ID_DESC_WORDS = frozenset({"전화", "번호", "전화번호", "끝자리", "끝", "뒷자리", "뒤", "자리", "뒷번호",
+                           "끝번호", "연락처", "휴대폰", "핸드폰", "폰"})   # 식별자를 설명하는 말 (조각 판단에서 키워드로 안 침)
+_TAIL_RE = _re.compile(r"((?:끝|뒷|뒤)\s*(?:자리|번호|네\s*자리|4\s*자리)\s*(?:는|은|가|이)?\s*)(\d{4})(?![\d-])")   # '끝자리가 4083'
+_TAIL_TOKEN_RE = _re.compile(r"<PHONE_TAIL_[0-9a-f]+>")   # 끝자리 토큰 찾기 (라벨에 숫자를 넣지 않음: bm25 토큰 정규식과 맞춤)
+
+
+def phone_tail_token(last4):
+    """전화번호 뒤 4자리 → <PHONE_TAIL_hex>. 적재(look_up.clues)와 질문에서 같은 키·같은 방식으로 만든다."""
+    import hashlib, hmac                          # HMAC 계산
+    from . import pii_pipeline                    # 팀 공통 키와 토큰 길이 (지연 import)
+    digest = hmac.new(pii_pipeline._key(), f"phone_tail|{last4}".encode(), hashlib.sha256).hexdigest()   # 라벨|값
+    return f"<PHONE_TAIL_{digest[:pii_pipeline.TOKEN_HEX]}>"   # 다른 토큰과 같은 모양
+
+
+def mask_phone_tail(masked_q):
+    """가명 질문 속 '끝자리 ○○○○' 의 숫자를 끝자리 토큰으로 바꾼다. 해당 표현이 없으면 그대로 돌려준다."""
+    return _TAIL_RE.sub(lambda m: m.group(1) + phone_tail_token(m.group(2)), masked_q)   # 앞말은 두고 숫자만 바꿈
+
+
+def tail_tokens(masked_q):
+    """가명 질문에 들어 있는 끝자리 토큰 목록 (중복 없이, 나온 순서)."""
+    return list(dict.fromkeys(_TAIL_TOKEN_RE.findall(masked_q or "")))   # 순서 유지 중복 제거
 
 
 def _bare(word):
@@ -173,10 +205,14 @@ def _is_region_word(word):
     return address._strip_region_josa(word) in address.REGION_WORDS or _bare(word) in address.REGION_WORDS
 
 
-def is_fragment(cur_terms, prev_code):
-    """지금 질문이 '조각'인지: 역할·지역·막연한 말을 빼면 키워드가 없음 (문서 종류 되묻기 뒤에는 2개까지 허용)."""
+def is_fragment(cur_terms, prev_code, has_identifier=False):
+    """지금 질문이 '조각'인지: 역할·지역·막연한 말을 빼면 키워드가 없음 (문서 종류 되묻기 뒤에는 2개까지 허용).
+    has_identifier: 지금 질문에 이름이 아닌 식별자(번호 토큰·끝자리 토큰)가 있으면 '전화번호 끝자리가 ~인 분이요'의
+    '전화·번호·끝자리' 같은 식별자 설명 말도 키워드로 치지 않는다 (대화 ITM01)."""
     role_words = _role_words()                    # 역할 말
     rest = {t for t in meaningful_terms(cur_terms) if t not in role_words and not _is_region_word(t)}   # 남는 키워드
+    if has_identifier:                            # 번호를 알려 주는 조각이면
+        rest -= ID_DESC_WORDS                     # 그 번호를 설명하는 말은 빼고 본다
     if prev_code == "ask_doc_type":               # CLR-10 뒤에는 '민원처리'처럼 문서 종류 이름으로 답한다
         return len(rest) <= 2                     # 짧은 답이면 이어받기
     return not rest                               # 그 밖에는 남는 키워드가 없을 때만
@@ -188,10 +224,12 @@ def merge_query(prev_masked, prev_tokens, cur_masked, cur_tokens, cur_terms, pre
     같은 종류 조건은 새 값으로 바꾼다: 새 전화번호 → 이전 전화번호 제거, 새 지역 → 이전 지역 말 제거,
     새 역할 → 이전 역할 말 제거, 새 이름 → 이전 이름 제거.
     """
-    if prev_code not in MERGE_CODES or not is_fragment(cur_terms, prev_code):   # 이어받을 대상이 아니면
+    cur_tails = tail_tokens(cur_masked)           # 지금 질문의 전화번호 끝자리 토큰 (q_tokens 에는 넣지 않고 본문에만 있음)
+    has_id = bool(identifier_kinds(cur_tokens) or cur_tails)   # 이름이 아닌 식별자가 있는 조각인지
+    if prev_code not in MERGE_CODES or not is_fragment(cur_terms, prev_code, has_id):   # 이어받을 대상이 아니면
         return None                               # 지금 질문만으로 검색
     role_words = _role_words()                    # 역할 말
-    replaced = {token_kind(t) for t in cur_tokens}   # 새로 들어온 토큰 종류
+    replaced = {token_kind(t) for t in list(cur_tokens) + cur_tails}   # 새로 들어온 토큰 종류 (새 끝자리 → 이전 끝자리 버림)
     cur_words = cur_masked.split()                # 지금 질문의 어절
     has_role = any(_bare(w) in role_words for w in cur_words)   # 지금 질문에 역할 말이 있는지
     has_region = any(_is_region_word(w) for w in cur_words)     # 지금 질문에 지역 말이 있는지
