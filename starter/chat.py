@@ -175,19 +175,50 @@ def _post_llm(payload, retries=5):
         return r
 
 
+KEY_ROTATED_NOTICE = ("※ 개인정보 보호 키가 교체되어 이전 질문은 이어받지 않았습니다. "
+                      "필요하면 처음 질문을 다시 입력해 주세요.")
+
+
 def answer(query, k=3, context=None, scope=None):
     """context: 직전 재질문 (service/app.py). 지금 질문이 조각이면 직전 질문과 합쳐서 찾는다.
-    scope: 열람 가능한 doc_id 목록 (service/app.py). None 이면 제한 없음."""
-    kw = {"context": context} if context else {}
-    if scope is not None:
-        kw["scope"] = scope
-    masked_q, q_tokens, docs, meta = search(query, k, with_meta=True, **kw)
+    scope: 열람 가능한 doc_id 목록 (service/app.py). None 이면 제한 없음.
+
+    HMAC 키 버전: 연결 하나를 REPEATABLE READ 로 열어 활성 키 번호를 읽고, 그 번호의 키로 질문을 가명처리·검색한다.
+    질문 하나를 처리하는 동안 키 교체가 커밋돼도 이 질문은 처음 스냅숏(같은 번호의 토큰)만 본다.
+    검색이 끝나면 트랜잭션을 닫고 LLM 을 부른다(출력 재검사도 같은 번호의 키).
+    context 의 key_version 이 지금 번호와 다르면(그 사이 키가 교체됨) 옛 토큰이라 이어받지 않는다."""
+    import psycopg
+    from . import db, pii_pipeline
+    version = None
     try:
-        res = _answer(masked_q, q_tokens, docs, meta)
+        with db.search_conn() as conn:
+            conn.rollback()                                   # 접속 때 연 트랜잭션을 닫아야 격리 수준을 바꿀 수 있다
+            conn.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+            with conn.cursor() as cur:
+                version = db.active_key_version(cur)          # 이 트랜잭션의 첫 조회 = 스냅숏 시점
+            rotated = bool(context) and (context.get("key_version") or 1) != version
+            if rotated:
+                context = None
+            kw = {"context": context} if context else {}
+            if scope is not None:
+                kw["scope"] = scope
+            with pii_pipeline.use_key(version):
+                masked_q, q_tokens, docs, meta = search(query, k, conn, with_meta=True, **kw)
+            conn.commit()                                     # 읽기만 했으므로 스냅숏만 닫는다
+    except Exception as exc:
+        exc.key_version = version                             # 감사 로그 (service/audit.py)
+        raise
+    try:
+        with pii_pipeline.use_key(version):
+            res = _answer(masked_q, q_tokens, docs, meta)
         res["merged"] = bool(meta.get("merged"))   # 이전 질문과 합쳐서 찾았는지 (화면 안내용)
+        res["key_version"] = version               # 감사 로그 query_log.key_version
+        if rotated:
+            res["answer"] = KEY_ROTATED_NOTICE + ("\n\n" + res["answer"] if res.get("answer") else "")
         return res
     except Exception as exc:
         tag_masked(exc, masked_q, q_tokens)
+        exc.key_version = version
         raise
 
 

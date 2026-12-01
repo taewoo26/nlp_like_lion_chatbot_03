@@ -290,6 +290,12 @@ def restore_tokens(body: RestoreTokens, request: Request, user: dict = Depends(l
     except psycopg.errors.InsufficientPrivilege as exc:     # DB 함수가 레벨 2 아님으로 거절 (42501)
         _log_restore_error(body.request_id, exc)
         raise HTTPException(status_code=403, detail="복원 권한이 없습니다.") from None
+    except psycopg.Error as exc:
+        if exc.sqlstate != KEY_ROTATED_SQLSTATE:
+            _log_restore_error(body.request_id, exc)
+            raise HTTPException(status_code=503, detail=f"복원 처리 중 오류: {type(exc).__name__}") from None
+        _log_restore_error(body.request_id, exc)
+        raise HTTPException(status_code=409, detail=KEY_ROTATED_DETAIL) from None
     except Exception as exc:                                # 기록 실패 포함: 기록 없는 복원은 하지 않는다
         _log_restore_error(body.request_id, exc)
         raise HTTPException(status_code=503, detail=f"복원 처리 중 오류: {type(exc).__name__}") from None
@@ -307,6 +313,12 @@ def partial_tokens(body: RestoreTokens, request: Request, user: dict = Depends(l
     except psycopg.errors.InsufficientPrivilege as exc:     # Lv1 아님·본인 질문 아님 (42501)
         _log_restore_error(body.request_id, exc)
         raise HTTPException(status_code=403, detail="부분 공개 권한이 없습니다.") from None
+    except psycopg.Error as exc:
+        if exc.sqlstate != KEY_ROTATED_SQLSTATE:
+            _log_restore_error(body.request_id, exc)
+            raise HTTPException(status_code=503, detail=f"부분 공개 처리 중 오류: {type(exc).__name__}") from None
+        _log_restore_error(body.request_id, exc)
+        raise HTTPException(status_code=409, detail=KEY_ROTATED_DETAIL) from None
     except Exception as exc:                                # 기록 실패 포함: 기록 없는 공개는 하지 않는다
         _log_restore_error(body.request_id, exc)
         raise HTTPException(status_code=503, detail=f"부분 공개 처리 중 오류: {type(exc).__name__}") from None
@@ -333,6 +345,11 @@ def _restore_all(texts: list[str], token_map: dict[str, str]) -> list[str]:
 # 화면 치환용 _TOKEN_RE(대소문자 hex 허용)와 다르며, 형식이 다른 토큰은 DB를 부르기 전에 뺀다.
 _RESTORE_TOKEN_RE = re.compile(r"<[A-Z_]+_[0-9a-f]+>")
 _RESTORE_SQL = "SELECT t, vault.restore_token(%s, %s, t) FROM unnest(%s::text[]) AS t"
+
+
+# 질문 뒤에 HMAC 키가 교체되어 그 질문의 토큰을 복원할 수 없음 (vault.restore_token·partial_token, 05_audit.sql)
+KEY_ROTATED_SQLSTATE = "RK001"
+KEY_ROTATED_DETAIL = "개인정보 보호 키가 교체되어 이전 답변은 복원할 수 없습니다. 질문을 다시 입력해 주세요."
 
 
 def _fetch_originals(tokens, request_id: str, user_id: str) -> dict[str, str]:
@@ -473,14 +490,15 @@ def _previous_request(request_id, user_id):
     """follow_up_of 로 받은 request_id 의 감사 로그 행 (이 사용자의 질문일 때만). 아니면 None.
 
     남의 질문 id 를 붙여 기록을 섞거나 남의 질문을 이어받지 못하게 한다. 확인에 실패해도 답변은 막지 않는다.
-    반환: {'request_id', 'masked_query', 'query_tokens', 'clarify_code', 'age_min'}
+    반환: {'request_id', 'masked_query', 'query_tokens', 'clarify_code', 'age_min', 'key_version'}
     """
     if not request_id:                                          # 보충 질문이 아니면
         return None                                             # 연결 없음
     try:
         with db.rag_conn() as conn, conn.cursor() as cur:       # 감사 로그와 같은 계정으로 조회
             cur.execute("""SELECT request_id, masked_query, query_tokens, clarify_code,
-                                  EXTRACT(EPOCH FROM now() - created_at) / 60
+                                  EXTRACT(EPOCH FROM now() - created_at) / 60,
+                                  COALESCE(key_version, 1)
                            FROM audit.query_log WHERE request_id = %s AND user_id = %s""",
                         (request_id, user_id))                  # 같은 사용자의 질문인지 + 몇 분 전인지
             row = cur.fetchone()
@@ -490,7 +508,7 @@ def _previous_request(request_id, user_id):
     if not row:                                                 # 남의 질문이거나 없는 id
         return None
     return {"request_id": row[0], "masked_query": row[1] or "", "query_tokens": list(row[2] or []),
-            "clarify_code": row[3], "age_min": float(row[4] or 0)}
+            "clarify_code": row[3], "age_min": float(row[4] or 0), "key_version": row[5]}
 
 
 def _merge_context(prev):
@@ -500,7 +518,8 @@ def _merge_context(prev):
         return None
     if prev["age_min"] > clarify.MERGE_WINDOW_MIN:              # 너무 오래됐으면
         return None
-    return {k: prev[k] for k in ("masked_query", "query_tokens", "clarify_code")}   # 가명 질문·토큰·원인만
+    # 가명 질문·토큰·원인 + 키 번호 (키가 교체됐으면 chat.answer 가 이어받지 않는다)
+    return {k: prev[k] for k in ("masked_query", "query_tokens", "clarify_code", "key_version")}
 
 
 def admin_required(request: Request):

@@ -9,7 +9,7 @@ import argparse
 import json
 import time
 
-from . import config, db
+from . import config, db, pii_pipeline
 from .search import search
 
 
@@ -25,10 +25,15 @@ def main():
         queries = [json.loads(l) for l in f if l.strip()]
     t0 = time.perf_counter()
     with db.rag_conn() as conn, open(out, "w", encoding="utf-8") as f:
+        with conn.cursor() as cur:                     # 지금 쓰는 HMAC 키 번호로 질문을 가명처리 (키 교체 전후 비교)
+            pii_pipeline.activate_key(db.active_key_version(cur))
         for q in queries:
             masked_q, q_tokens, docs, meta = search(q["query"], a.k, conn, with_meta=True)
             f.write(json.dumps({"qid": q["qid"], "masked_query": masked_q, "query_tokens": q_tokens,
                                 "ranked_doc_ids": [d["doc_id"] for d in docs],
+                                # 순위별 대표 청크와 점수 (키 교체 전후 비교용, tools/rekey_baseline.py)
+                                "ranked": [{"doc_id": d["doc_id"], "chunk_id": d.get("chunk_id"),
+                                            "score": d.get("score")} for d in docs],
                                 "meta": meta}, ensure_ascii=False) + "\n")
     ms = (time.perf_counter() - t0) * 1000 / len(queries)
     print(f"질의 {len(queries)}개 → {out}  ({ms:.1f} ms/질의)")

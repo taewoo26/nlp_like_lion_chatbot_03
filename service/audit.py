@@ -43,12 +43,12 @@ INSERT INTO audit.query_log (
     request_id, user_id, level, team_cd, position,
     masked_query, query_tokens, returned_doc_ids,
     recheck_action, recheck_labels, recheck_detector,
-    state, latency_ms, clarify_code, follow_up_of, policy_version)
+    state, latency_ms, clarify_code, follow_up_of, key_version, policy_version)
 VALUES (
     %(request_id)s, %(user_id)s, %(level)s, %(team_cd)s, %(position)s,
     %(masked_query)s, %(query_tokens)s::text[], %(returned_doc_ids)s::text[],
     %(recheck_action)s, %(recheck_labels)s, %(recheck_detector)s,
-    %(state)s, %(latency_ms)s, %(clarify_code)s, %(follow_up_of)s,
+    %(state)s, %(latency_ms)s, %(clarify_code)s, %(follow_up_of)s, %(key_version)s,
     (SELECT version FROM policy.policy_state WHERE policy_state_id = 1))
 """
 
@@ -97,6 +97,7 @@ def build_row(request_id, user, *, result=None, error=None, latency_ms=None, fol
         state = result["state"]
         rc = result.get("recheck") or {}
         clarify_code = result.get("clarify_code")   # starter/clarify.py 코드 (재질문이 아니면 None)
+        key_version = result.get("key_version")     # 가명처리에 쓴 HMAC 키 번호 (starter/chat.py)
     else:
         masked = getattr(error, "masked_query", None)
         tokens = getattr(error, "query_tokens", None) or []
@@ -104,6 +105,7 @@ def build_row(request_id, user, *, result=None, error=None, latency_ms=None, fol
             masked, tokens = MASK_FAILED, []
         doc_ids, state = [], "error"
         rc = {}
+        key_version = getattr(error, "key_version", None)   # 키 번호를 정한 뒤의 예외면 그 번호
     return {
         "request_id": request_id,
         "user_id": user["user_id"],
@@ -120,6 +122,7 @@ def build_row(request_id, user, *, result=None, error=None, latency_ms=None, fol
         "latency_ms": latency_ms,
         "clarify_code": clarify_code,       # 재질문 원인
         "follow_up_of": follow_up_of,       # 이어받은 재질문의 request_id
+        "key_version": key_version,         # HMAC 키 번호 (복원·이어받기 때 지금 번호와 비교)
     }
 
 
