@@ -1,0 +1,371 @@
+"""관리실 '인물 정리' 탭 API (로컬 실험 브랜치 HTW-person-review).
+
+헷갈리는 이름(후보가 여럿이거나 확정되지 않은 이름)을 가나다순으로 모아 보고,
+문서에 나온 식별자(전화·주민번호·계좌 등)를 '이 후보의 것'으로 지정하면
+같은 식별자가 들어 있는 다른 문서의 같은 이름까지 한 사람으로 이어 준다.
+
+  GET  /api/admin/person-desk/names            헷갈리는 이름 목록 (가나다순)
+  GET  /api/admin/person-desk/name?token=      한 이름의 후보 카드 + 관련 문서 + 문서별 식별자
+  POST /api/admin/person-desk/attach-preview   식별자를 후보에게 붙이면 어떤 문서가 이어지는지 (DB 쓰기 없음)
+  POST /api/admin/person-desk/attach           실제로 붙이기 (vault.person_info · rag.look_up · 감사 로그)
+  POST /api/admin/person-desk/undo             마지막 붙이기 되돌리기 (서버 메모리에 남긴 이전 상태로)
+
+원칙
+- 이 API 는 토큰만 돌려준다. 원문(이름 말고 번호·주소 등)은 화면이 기존 /api/admin/restore-doc-tokens 로
+  문서마다 복원하고, 그때 사유와 함께 audit.restore_log 에 남는다 (2차 인증 + 사유가 있어야 탭이 열린다).
+- 이름 목록은 기존 '인물 검수' 탭과 같은 수준(vault.token_map.normalized 의 이름)만 보여 준다.
+- 붙이기는 기존 병합(/api/admin/persons/merge)과 같은 테이블·같은 감사 로그(audit.person_merge_log)를 쓴다.
+- 주민등록번호처럼 사람마다 하나뿐인 식별자가 이미 다른 값으로 붙어 있는 후보는 잇지 않는다 (충돌).
+- 다시 적재하거나 재판정(rejudge)하면 규칙 판정으로 덮인다. 수동 결정을 보존하는 일은 다음 단계다.
+"""
+import json
+import re
+import uuid
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
+
+_LABEL_RE = re.compile(r"^<([A-Z_]+)_[0-9a-f]+>$")        # 토큰 → 라벨
+UNIQUE_LABELS = {"RESIDENT_REGISTRATION_NUMBER"}          # 사람마다 하나뿐인 식별자 (다르면 다른 사람)
+_UNDO = {}                                                # 사용자별 마지막 붙이기 이전 상태 (로컬 시연용, 서버 재시작 시 사라짐)
+
+
+def _label(token):
+    """'<PHONE_NUMBER_ab12>' → 'PHONE_NUMBER'."""
+    m = _LABEL_RE.match(token or "")
+    return m.group(1) if m else ""
+
+
+def _key(row):
+    """같은 사람 묶음의 열쇠: 확정 연결(reg_id)이 있으면 그것, 없으면 행 자신."""
+    return row["reg_id"] or row["person_id"]
+
+
+def _load_name_rows(cur, token):
+    """한 이름 토큰의 모든 행 (vault.person_info)."""
+    cur.execute("""SELECT person_id, reg_id, token, role, COALESCE(info_label, '{}'), evidence,
+                          doc_id, resolution_status
+                     FROM vault.person_info WHERE token = %s ORDER BY created_at, person_id""", (token,))
+    cols = ("person_id", "reg_id", "token", "role", "info_label", "evidence", "doc_ids", "status")
+    return [dict(zip(cols, r)) for r in cur.fetchall()]
+
+
+def _doc_chunks(cur, doc_ids):
+    """문서별 가명 본문·토큰 (rag.chunks)."""
+    cur.execute("""SELECT doc_id, doc_type, chunk_idx, chunk_id, masked_text, tokens
+                     FROM rag.chunks WHERE doc_id = ANY(%s) ORDER BY doc_id, chunk_idx""", (list(doc_ids),))
+    out = {}
+    for doc_id, doc_type, idx, chunk_id, text, toks in cur.fetchall():
+        d = out.setdefault(doc_id, {"doc_id": doc_id, "doc_type": doc_type or "미지정",
+                                    "text": [], "tokens": set(), "chunk_ids": []})
+        d["text"].append(text or "")
+        d["tokens"].update(toks or [])
+        d["chunk_ids"].append(chunk_id)
+    for d in out.values():
+        d["text"] = "\n".join(d["text"])
+    return out
+
+
+def _owners_in_docs(cur, doc_ids):
+    """문서 안의 식별자 토큰 → 그 토큰을 자기 단서로 가진 행들 (이름이 달라도). {doc_id: {token: [(person_id, name_token)]}}"""
+    cur.execute("""SELECT person_id, token, doc_id, COALESCE(info_label, '{}')
+                     FROM vault.person_info WHERE doc_id && %s""", (list(doc_ids),))
+    out = {}
+    for pid, name_tok, docs, info in cur.fetchall():
+        for d in docs:
+            for t in info:
+                out.setdefault(d, {}).setdefault(t, []).append((pid, name_tok))
+    return out
+
+
+def _evidence_brief(ev):
+    ev = ev or {}
+    return {"level": ev.get("level"), "rule": ev.get("rule"), "dept": ev.get("dept"),
+            "not_same_as": ev.get("not_same_as") or {}, "manual": ev.get("manual")}
+
+
+def _plan(cur_vault, cur_rag, name_token, ident, target_key, origin_doc):
+    """붙이기 계획을 계산한다 (DB 쓰기 없음). attach-preview 와 attach 가 같이 쓴다."""
+    rows = _load_name_rows(cur_vault, name_token)
+    if not rows:
+        raise HTTPException(status_code=404, detail="이름을 찾을 수 없습니다.")
+    keys = {_key(r) for r in rows}
+    if target_key not in keys:
+        raise HTTPException(status_code=400, detail="대상 후보가 이 이름에 없습니다.")
+    label = _label(ident)
+    if not label or label == "PERSON":
+        raise HTTPException(status_code=400, detail="이름이 아닌 식별자 토큰만 붙일 수 있습니다.")
+    all_docs = sorted({d for r in rows for d in r["doc_ids"]})
+    docs = _doc_chunks(cur_rag, all_docs)
+    if origin_doc not in docs or ident not in docs[origin_doc]["tokens"]:
+        raise HTTPException(status_code=400, detail="그 문서에 해당 식별자가 없습니다.")
+
+    by_key = {}
+    for r in rows:
+        by_key.setdefault(_key(r), []).append(r)
+
+    def uniq_values(key):                                 # 후보 묶음이 가진 '하나뿐인 식별자' 값들
+        return {t for r in by_key[key] for t in r["info_label"] if _label(t) in UNIQUE_LABELS}
+
+    target_unique = uniq_values(target_key)
+    if label in UNIQUE_LABELS and target_unique and ident not in target_unique:
+        raise HTTPException(status_code=409, detail="대상 후보에게 이미 다른 주민등록번호가 붙어 있습니다.")
+
+    owners = _owners_in_docs(cur_vault, [d for d in all_docs if ident in docs.get(d, {}).get("tokens", ())])
+    link_pids, attach_pids, doc_states = set(), set(), []
+    for doc_id in all_docs:
+        in_doc = [r for r in rows if doc_id in r["doc_ids"]]
+        state = {"doc_id": doc_id, "doc_type": docs.get(doc_id, {}).get("doc_type", ""),
+                 "before": sorted({_key(r) for r in in_doc}), "state": "unchanged", "why": ""}
+        if all(_key(r) == target_key for r in in_doc):
+            state["state"] = "already"                    # 이미 이 후보의 문서
+        if doc_id in docs and ident in docs[doc_id]["tokens"]:
+            mine = [r for r in in_doc if ident in r["info_label"]]          # 이 식별자를 이미 자기 단서로 가진 같은 이름 행
+            others = [o for o in owners.get(doc_id, {}).get(ident, ()) if o[1] != name_token]   # 다른 이름이 주인인 경우
+            if doc_id == origin_doc and len(in_doc) > 1:  # 고른 문서에 같은 이름이 여럿이면
+                pick = [r for r in in_doc if _key(r) == target_key] or mine
+            elif len(in_doc) == 1:
+                pick = in_doc
+            else:
+                pick = mine                               # 한 문서의 동명이인: 이미 그 번호를 가진 행만
+            if others and not mine:
+                state.update(state="other_owner", why="이 문서에서는 다른 인물의 식별자로 귀속돼 있어요")
+            elif len(pick) != 1:
+                state.update(state="ambiguous", why="같은 문서에 같은 이름이 여럿이라 누구 것인지 정할 수 없어요")
+            else:
+                r = pick[0]
+                k = _key(r)
+                clash = uniq_values(k) - {ident}
+                if k != target_key and target_unique and clash and not (clash & target_unique):
+                    state.update(state="conflict", why="두 후보의 주민등록번호가 서로 달라요")
+                elif label in UNIQUE_LABELS and clash:
+                    state.update(state="conflict", why="이 후보에게 이미 다른 주민등록번호가 있어요")
+                else:
+                    if k != target_key:
+                        link_pids.update(x["person_id"] for x in by_key[k])   # 그 후보 묶음 전체를 대상에 잇는다
+                        state["state"] = "new"
+                    else:                                 # 이미 대상 후보의 행이면 식별자만 더하는지 본다
+                        state["state"] = "already" if ident in r["info_label"] else "new"
+                        if state["state"] == "new":
+                            state["why"] = "대상 후보의 행에 이 식별자를 더해요"
+                    if ident not in r["info_label"]:
+                        attach_pids.add(r["person_id"])   # 이 행의 단서에 식별자를 더한다
+                    warn = [v for v in (r["evidence"] or {}).get("not_same_as", {}).values() if v]
+                    if warn and k != target_key:
+                        state["why"] = "규칙상 다른 사람(" + ", ".join(sorted(set(warn))) + ")으로 봤던 후보예요. 관리자 판단으로 잇습니다"
+        doc_states.append(state)
+    # 대상 후보 묶음에 새로 들어오는 문서 (식별자가 없지만 묶음째 이어지는 문서)
+    for s in doc_states:
+        if s["state"] == "unchanged" and any(r["person_id"] in link_pids for r in rows if s["doc_id"] in r["doc_ids"]):
+            s.update(state="new", why=s["why"] or "같은 후보 묶음이라 함께 이어져요")
+    after = len([s for s in doc_states if s["state"] in ("already", "new")])
+    return {"rows": rows, "label": label, "link_pids": sorted(link_pids), "attach_pids": sorted(attach_pids),
+            "docs": doc_states, "summary": {"total": len(doc_states), "target_after": after,
+                                            "new": len([s for s in doc_states if s["state"] == "new"]),
+                                            "blocked": len([s for s in doc_states if s["state"] in ("conflict", "ambiguous", "other_owner")])}}
+
+
+class _AttachBody(BaseModel):
+    name_token: str
+    identifier: str
+    target_key: str
+    origin_doc: str
+    note: str = None
+
+
+def make_router(admin_required):
+    """app.py 의 admin_required 를 받아 라우터를 만든다 (순환 import 방지)."""
+    from starter import clarify, db
+
+    router = APIRouter()
+
+    @router.get("/api/admin/person-desk/names")
+    def desk_names(only_ambiguous: bool = Query(True), user: dict = Depends(admin_required)):
+        """이름별 묶음. only_ambiguous: 후보가 2명 이상이거나 확정 안 된 행이 있는 이름만."""
+        with db.vault_conn() as conn, conn.cursor() as cur:
+            cur.execute("""
+                SELECT p.token, t.normalized,
+                       COUNT(*)                                           AS rows,
+                       COUNT(DISTINCT COALESCE(p.reg_id, p.person_id))    AS candidates,
+                       COUNT(DISTINCT d)                                  AS docs,
+                       SUM((p.resolution_status <> 'resolved')::int)      AS open_rows
+                  FROM vault.person_info p
+                  LEFT JOIN vault.token_map t ON t.token = p.token
+                  CROSS JOIN LATERAL unnest(p.doc_id) AS d
+                 GROUP BY p.token, t.normalized""")
+            items = [{"token": tok, "name": name or tok, "rows": rows, "candidates": cand,
+                      "docs": docs, "open_rows": open_rows}
+                     for tok, name, rows, cand, docs, open_rows in cur.fetchall()]
+        if only_ambiguous:
+            items = [i for i in items if i["candidates"] > 1 or i["open_rows"] > 0]
+        items.sort(key=lambda i: (i["name"], i["token"]))             # 가나다순 (한글 코드 순서 = 가나다)
+        return {"items": items, "total": len(items)}
+
+    @router.get("/api/admin/person-desk/name")
+    def desk_name(token: str = Query(...), user: dict = Depends(admin_required)):
+        """한 이름: 후보 카드(사람 묶음별 식별자) + 관련 문서(가명 본문·식별자·주인)."""
+        with db.vault_conn() as vconn, vconn.cursor() as vcur:
+            rows = _load_name_rows(vcur, token)
+            if not rows:
+                raise HTTPException(status_code=404, detail="이름을 찾을 수 없습니다.")
+            vcur.execute("SELECT normalized FROM vault.token_map WHERE token = %s", (token,))
+            name = (vcur.fetchone() or [token])[0]
+            all_docs = sorted({d for r in rows for d in r["doc_ids"]})
+            owners = _owners_in_docs(vcur, all_docs)
+            owner_names = {t for o in owners.values() for lst in o.values() for _, t in lst}
+            vcur.execute("SELECT token, normalized FROM vault.token_map WHERE token = ANY(%s)", (list(owner_names),))
+            names = dict(vcur.fetchall())
+        with db.rag_conn() as rconn, rconn.cursor() as rcur:
+            docs = _doc_chunks(rcur, all_docs)
+
+        cards = {}
+        for r in rows:
+            c = cards.setdefault(_key(r), {"key": _key(r), "reg_id": r["reg_id"], "person_ids": [], "roles": set(),
+                                          "depts": set(), "docs": set(), "identifiers": set(), "rules": set(),
+                                          "status": set()})
+            c["person_ids"].append(r["person_id"])
+            c["roles"].add(r["role"] or "unknown")
+            ev = _evidence_brief(r["evidence"])
+            if ev["dept"]:
+                c["depts"].add(ev["dept"])
+            if ev["rule"]:
+                c["rules"].add(f'{ev["level"]}/{ev["rule"]}')
+            c["docs"].update(r["doc_ids"])
+            c["identifiers"].update(r["info_label"])
+            c["status"].add(r["status"])
+        card_list = sorted(cards.values(), key=lambda c: (min(c["docs"]), c["key"]))
+        letters = {}
+        for i, c in enumerate(card_list):                 # 화면용 이름표: 후보 A, B, C …
+            letters[c["key"]] = chr(ord("A") + i) if i < 26 else str(i + 1)
+        out_cards = [{"key": c["key"], "letter": letters[c["key"]], "reg_id": c["reg_id"],
+                      "person_ids": c["person_ids"], "roles": sorted(c["roles"]), "depts": sorted(c["depts"]),
+                      "docs": sorted(c["docs"]), "rules": sorted(c["rules"]), "status": sorted(c["status"]),
+                      "identifiers": [{"token": t, "label": _label(t),
+                                       "doc_id": next((d for d in sorted(c["docs"]) if t in docs.get(d, {}).get("tokens", ())), None)}
+                                      for t in sorted(c["identifiers"])]}
+                     for c in card_list]
+
+        out_docs = []
+        for i, doc_id in enumerate(all_docs, 1):
+            d = docs.get(doc_id)
+            if not d:
+                continue
+            in_doc = [r for r in rows if doc_id in r["doc_ids"]]
+            idents = []
+            for t in sorted(d["tokens"]):
+                lab = _label(t)
+                if not lab or lab == "PERSON":
+                    continue
+                own = owners.get(doc_id, {}).get(t, [])
+                same = sorted({letters[_key(r)] for r in in_doc if t in r["info_label"]})
+                other = sorted({names.get(nt, "다른 인물") for _, nt in own if nt != token})
+                idents.append({"token": t, "label": lab, "owner_letters": same, "other_owners": other})
+            out_docs.append({"no": i, "doc_id": doc_id, "doc_type": d["doc_type"], "text": d["text"],
+                             "person_tokens": sorted(t for t in d["tokens"] if _label(t) == "PERSON"),
+                             "rows": [{"person_id": r["person_id"], "letter": letters[_key(r)], "role": r["role"] or "unknown",
+                                       "evidence": _evidence_brief(r["evidence"])} for r in in_doc],
+                             "identifiers": idents})
+        return {"token": token, "name": name, "cards": out_cards, "docs": out_docs,
+                "undo": bool(_UNDO.get(user["user_id"]))}
+
+    @router.post("/api/admin/person-desk/attach-preview")
+    def desk_preview(body: _AttachBody, user: dict = Depends(admin_required)):
+        with db.vault_conn() as vconn, vconn.cursor() as vcur, db.rag_conn() as rconn, rconn.cursor() as rcur:
+            plan = _plan(vcur, rcur, body.name_token, body.identifier, body.target_key, body.origin_doc)
+        return {k: plan[k] for k in ("label", "docs", "summary", "link_pids", "attach_pids")}
+
+    @router.post("/api/admin/person-desk/attach")
+    def desk_attach(body: _AttachBody, user: dict = Depends(admin_required)):
+        now = datetime.now(timezone.utc).isoformat()
+        with db.vault_conn() as vconn, vconn.cursor() as vcur, db.rag_conn() as rconn, rconn.cursor() as rcur:
+            plan = _plan(vcur, rcur, body.name_token, body.identifier, body.target_key, body.origin_doc)
+            if not plan["link_pids"] and not plan["attach_pids"]:
+                raise HTTPException(status_code=400, detail="바뀌는 문서가 없습니다.")
+            rows = {r["person_id"]: r for r in plan["rows"]}
+            target_rows = [r for r in plan["rows"] if _key(r) == body.target_key]
+            touched = sorted(set(plan["link_pids"]) | set(plan["attach_pids"]) | {r["person_id"] for r in target_rows})
+            # 이어지는 후보가 확정 연결(reg_id) 묶음이면, 그 묶음의 다른 이름 행(예: 성 없는 '하늘')도 같이 옮긴다
+            regs = {rows[p]["reg_id"] for p in touched if rows[p]["reg_id"]}
+            if regs:
+                vcur.execute("""SELECT person_id, reg_id, token, role, COALESCE(info_label, '{}'), evidence, doc_id,
+                                       resolution_status FROM vault.person_info
+                                 WHERE reg_id = ANY(%s) AND NOT (person_id = ANY(%s))""", (list(regs), touched))
+                cols = ("person_id", "reg_id", "token", "role", "info_label", "evidence", "doc_ids", "status")
+                for r in vcur.fetchall():
+                    rows[r[0]] = dict(zip(cols, r))
+                    touched.append(r[0])
+            # 되돌리기용 이전 상태 (vault 행 + look_up 행)
+            rcur.execute("SELECT chunk_id, person_id, reg_id, clues FROM rag.look_up WHERE person_id = ANY(%s)", (touched,))
+            look_before = [list(x) for x in rcur.fetchall()]
+            snapshot = {"vault": {pid: {"reg_id": rows[pid]["reg_id"], "status": rows[pid]["status"],
+                                        "info_label": list(rows[pid]["info_label"]), "evidence": rows[pid]["evidence"]}
+                                  for pid in touched},
+                        "look_up": look_before, "new_reg": None}
+
+            reg_id = target_rows[0]["reg_id"]
+            if not reg_id:                                # 대상이 아직 확정 연결이 없으면 새로 만든다
+                reg_id = f"reg_{uuid.uuid4()}"
+                vcur.execute("INSERT INTO vault.person_registry (reg_id, reason) VALUES (%s, %s::jsonb)",
+                             (reg_id, json.dumps({"method": "manual_attach", "reviewer": user["user_id"], "at": now})))
+                snapshot["new_reg"] = reg_id
+            manual = {"by": user["user_id"], "at": now, "identifier": body.identifier, "label": plan["label"],
+                      "origin_doc": body.origin_doc}
+            for pid in touched:
+                r = rows[pid]
+                info = list(r["info_label"])
+                if pid in plan["attach_pids"] and body.identifier not in info:
+                    info.append(body.identifier)          # 이 행의 단서에 식별자를 더한다
+                ev = dict(r["evidence"] or {})
+                ev["manual"] = manual                     # 관리자 결정 기록 (규칙 판정과 구분)
+                vcur.execute("""UPDATE vault.person_info SET reg_id = %s, resolution_status = 'resolved',
+                                       info_label = %s, evidence = %s::jsonb WHERE person_id = %s""",
+                             (reg_id, info, json.dumps(ev, ensure_ascii=False), pid))
+            # 검색 쪽 look_up: 같은 사람 연결 + 단서 토큰(전화면 끝자리 토큰도)
+            extra = [body.identifier]
+            if plan["label"] == "PHONE_NUMBER":
+                vcur.execute("SELECT normalized FROM vault.token_map WHERE token = %s", (body.identifier,))
+                digits = "".join(ch for ch in str((vcur.fetchone() or [""])[0]) if ch.isdigit())
+                if len(digits) >= 4:
+                    extra.append(clarify.phone_tail_token(digits[-4:]))
+            rcur.execute("UPDATE rag.look_up SET reg_id = %s WHERE person_id = ANY(%s)", (reg_id, touched))
+            if plan["attach_pids"]:
+                rcur.execute("""UPDATE rag.look_up SET clues = ARRAY(SELECT DISTINCT unnest(clues || %s::text[]))
+                                 WHERE person_id = ANY(%s)""", (extra, plan["attach_pids"]))
+            rcur.execute("""INSERT INTO audit.person_merge_log (reviewer, target_reg_id, target_person_id, source_person_ids, note)
+                            VALUES (%s, %s, %s, %s, %s)""",
+                         (user["user_id"], reg_id, target_rows[0]["person_id"], touched,
+                          f"인물 정리: 식별자 붙이기 {plan['label']} {body.identifier} ({body.origin_doc})"
+                          + (f" - {body.note}" if body.note else "")))
+            vconn.commit()                                # vault 먼저 확정 (look_up 이 reg_id 를 참조)
+            rconn.commit()
+        _UNDO[user["user_id"]] = snapshot
+        return {"ok": True, "reg_id": reg_id, "summary": plan["summary"], "touched": len(touched)}
+
+    @router.post("/api/admin/person-desk/undo")
+    def desk_undo(user: dict = Depends(admin_required)):
+        snap = _UNDO.pop(user["user_id"], None)
+        if not snap:
+            raise HTTPException(status_code=400, detail="되돌릴 작업이 없습니다.")
+        with db.vault_conn() as vconn, vconn.cursor() as vcur, db.rag_conn() as rconn, rconn.cursor() as rcur:
+            for chunk_id, pid, reg, clues in snap["look_up"]:
+                rcur.execute("UPDATE rag.look_up SET reg_id = NULL, clues = %s WHERE chunk_id = %s AND person_id = %s",
+                             (clues, chunk_id, pid))     # reg_id 는 vault 복구 뒤에 다시 넣는다
+            rconn.commit()
+            for pid, v in snap["vault"].items():
+                vcur.execute("""UPDATE vault.person_info SET reg_id = %s, resolution_status = %s, info_label = %s,
+                                       evidence = %s::jsonb WHERE person_id = %s""",
+                             (v["reg_id"], v["status"], v["info_label"], json.dumps(v["evidence"], ensure_ascii=False), pid))
+            if snap["new_reg"]:
+                vcur.execute("DELETE FROM vault.person_registry WHERE reg_id = %s", (snap["new_reg"],))
+            vconn.commit()
+            for chunk_id, pid, reg, clues in snap["look_up"]:
+                rcur.execute("UPDATE rag.look_up SET reg_id = %s WHERE chunk_id = %s AND person_id = %s", (reg, chunk_id, pid))
+            rcur.execute("""INSERT INTO audit.person_merge_log (reviewer, target_reg_id, target_person_id, source_person_ids, note)
+                            VALUES (%s, %s, %s, %s, %s)""",
+                         (user["user_id"], snap["new_reg"] or "reg_undo", next(iter(snap["vault"])), list(snap["vault"]),
+                          "인물 정리: 마지막 붙이기 되돌리기"))
+            rconn.commit()
+        return {"ok": True, "restored": len(snap["vault"])}
+
+    return router

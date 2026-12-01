@@ -1706,3 +1706,8 @@ def admin_upload_history(
             "error_summary": r[8],
         } for r in cur.fetchall()]
     return {"items": items, "total": total, "page": page, "size": size}
+
+
+# --- 인물 정리 탭 (로컬 실험: HTW-person-review) ---
+from service.person_desk import make_router as _make_person_desk_router   # 이름별 후보·식별자 붙이기 API
+app.include_router(_make_person_desk_router(admin_required))              # 관리자 권한 확인 함수를 넘겨 준다

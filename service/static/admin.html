@@ -291,6 +291,48 @@ main{overflow-y:auto;padding:28px 32px 40px;position:relative}
 .btn-reset{font-family:"Noto Sans KR";font-size:13px;padding:8px 14px;border-radius:8px;border:1px solid var(--line);background:var(--wall);color:var(--ink2);cursor:pointer;white-space:nowrap}
 .btn-reset:hover{background:var(--bg2)}
 
+
+/* ── 인물 정리 (로컬 실험) ── */
+.desk{display:grid;grid-template-columns:260px minmax(0,1fr);gap:16px;align-items:start}
+.desk-left{background:var(--wall);border:1px solid var(--line);border-radius:var(--radius);padding:12px;position:sticky;top:12px;max-height:calc(100vh - 40px);overflow:auto}
+.desk-left input{width:100%;margin-bottom:8px}
+.desk-name{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 10px;border-radius:9px;cursor:pointer;font-size:14px}
+.desk-name:hover{background:var(--bg2)}
+.desk-name.on{background:var(--cap);color:#fff}
+.desk-name small{font-size:11.5px;opacity:.75;white-space:nowrap}
+.desk-right{min-width:0}
+.desk-empty{color:var(--ink2);padding:40px;text-align:center;background:var(--wall);border:1px dashed var(--line);border-radius:var(--radius)}
+.desk-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px;margin-bottom:14px}
+.desk-card{background:var(--wall);border:2px solid var(--line);border-radius:12px;padding:12px 14px;font-size:13px}
+.desk-card h4{margin:0 0 6px;font-size:15px;display:flex;gap:8px;align-items:center}
+.desk-letter{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;color:#fff;font-size:12.5px;font-weight:800}
+.desk-card .row{display:flex;gap:6px;margin:3px 0;color:var(--ink2)}
+.desk-card .row b{color:var(--ink);font-weight:600;min-width:58px}
+.desk-card .missing{color:#b0a090}
+.desk-chip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--bg);border-radius:8px;padding:4px 8px;margin:3px 4px 3px 0;font-size:12.5px}
+.desk-chip .lab{font-weight:700;color:var(--ink2)}
+.desk-chip .own{font-size:11.5px;padding:1px 6px;border-radius:99px;background:var(--bg2)}
+.desk-chip .own.none{background:#fff3d6;color:#8a5a00}
+.desk-chip .own.other{background:#fde8e5;color:#b03a2e}
+.desk-chip select{font-size:12px;padding:2px 4px}
+.desk-doc{background:var(--wall);border:1px solid var(--line);border-radius:12px;margin-bottom:10px;overflow:hidden}
+.desk-doc.hl{outline:3px solid var(--ok)}
+.desk-doc .hd{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:9px 14px;background:var(--bg2);font-size:13.5px}
+.desk-doc .hd .no{font-weight:800}
+.desk-doc .idents{padding:8px 14px;border-bottom:1px solid var(--line)}
+.desk-doc .txt{white-space:pre-wrap;font-size:13.5px;line-height:1.7;padding:10px 14px;max-height:220px;overflow:auto}
+.desk-doc .txt .me{background:#ffe45c;border-radius:3px;padding:0 2px;font-weight:700}
+.desk-doc .txt .id{border-bottom:2px solid var(--cap)}
+.desk-doc .txt .tk{color:var(--cap);font-family:monospace;font-size:12px}
+.desk-bar{position:sticky;bottom:0;margin-top:12px;background:#fff;border:2px solid var(--cap);border-radius:12px;padding:12px 14px;box-shadow:0 -4px 18px rgba(0,0,0,.08)}
+.desk-bar .boxes{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.desk-box{min-width:34px;height:34px;display:inline-grid;place-items:center;border-radius:8px;border:2px solid var(--line);font-weight:800;font-size:13px;cursor:pointer;background:var(--wall)}
+.desk-box.already{border-color:var(--ok);color:var(--ok)}
+.desk-box.new{background:var(--ok);border-color:var(--ok);color:#fff}
+.desk-box.new::after,.desk-box.already::after{content:" ✓"}
+.desk-box.conflict,.desk-box.ambiguous,.desk-box.other_owner{background:#fde8e5;border-color:#e3a29b;color:#b03a2e}
+.desk-box.conflict::after,.desk-box.ambiguous::after,.desk-box.other_owner::after{content:" !"}
+.desk-bar .why{font-size:12.5px;color:var(--ink2);margin:2px 0}
 /* ── 결과 건수 ── */
 .result-count{font-size:12.5px;color:var(--ink2);margin-bottom:12px}
 .result-count b{color:var(--ink);font-weight:700}
@@ -524,6 +566,7 @@ main{overflow-y:auto;padding:28px 32px 40px;position:relative}
         <button class="log-tab active" onclick="switchTokenTab('search',this)">토큰 검색</button>
         <button class="log-tab" onclick="switchTokenTab('person',this)">인물 사전</button>
         <button class="log-tab" onclick="switchTokenTab('review',this)">인물 검수 <b id="reviewTotal" style="font-size:11px;margin-left:2px">-</b></button>
+        <button class="log-tab" onclick="switchTokenTab('desk',this)">인물 정리 <b style="font-size:11px;margin-left:2px">실험</b></button>
       </div>
 
       <!-- 토큰 검색 -->
@@ -620,6 +663,23 @@ main{overflow-y:auto;padding:28px 32px 40px;position:relative}
           <tbody id="reviewBody"></tbody>
         </table>
         <div class="pagination" id="reviewPagination"></div>
+      </div>
+
+      <!-- 인물 정리 (로컬 실험) -->
+      <div id="tokenTab-desk" style="display:none">
+        <div class="desk">
+          <div class="desk-left">
+            <input type="text" id="deskFilter" placeholder="이름 찾기" oninput="renderDeskNames()">
+            <label style="font-size:12.5px;display:flex;gap:6px;align-items:center;margin:0 0 8px">
+              <input type="checkbox" id="deskAll" onchange="loadDeskNames()" style="width:auto;margin:0"> 확정된 이름도 보기
+            </label>
+            <div class="result-count" id="deskCount"></div>
+            <div id="deskNames"></div>
+          </div>
+          <div class="desk-right" id="deskRight">
+            <div class="desk-empty">왼쪽에서 이름을 고르세요. 후보별 식별자와 관련 문서가 여기에 모여요.</div>
+          </div>
+        </div>
       </div>
 
       <!-- 인물 병합 모달 -->
@@ -1944,14 +2004,187 @@ function switchTokenTab(tab, btn){
   document.querySelectorAll("#page-tokens .log-tab").forEach(b => b.classList.remove("active"));
   if(btn) btn.classList.add("active");
   else document.querySelectorAll("#page-tokens .log-tab").forEach(b => {
-    if(b.textContent.includes(tab === "search" ? "토큰" : tab === "person" ? "인물 사전" : "인물 검수")) b.classList.add("active");
+    if(b.textContent.includes(tab === "search" ? "토큰" : tab === "person" ? "인물 사전" : tab === "desk" ? "인물 정리" : "인물 검수")) b.classList.add("active");
   });
-  ["search","person","review"].forEach(t => {
+  ["search","person","review","desk"].forEach(t => {
     document.getElementById("tokenTab-" + t).style.display = t === tab ? "" : "none";
   });
   if(tab === "search") searchTokens(1);
   if(tab === "person") searchPersons(1);
   if(tab === "review") loadReviews(1);
+  if(tab === "desk") openDesk();
+}
+
+
+/* ══ 인물 정리 (로컬 실험) ══
+   들어올 때 2차 인증(비밀번호 + 복원 사유)을 받는다. 원문은 문서마다 /api/admin/restore-doc-tokens 로 복원하고
+   그때 사유와 함께 감사 로그에 남는다. API(/api/admin/person-desk/*)는 토큰만 돌려준다. */
+const DESK_COLORS = ["#2f5d62","#b97a4a","#7b5ea7","#3f8f6b","#c0733a","#5b7fa6","#a65b7f","#6b8e23"];
+const DESK_LABEL = {PHONE_NUMBER:"전화", RESIDENT_REGISTRATION_NUMBER:"주민번호", ACCOUNT_NUMBER:"계좌",
+  CARD_NUMBER:"카드", EMAIL:"이메일", ADDRESS:"주소", DRIVER_LICENSE:"면허", PASSPORT_NUMBER:"여권", PERSON:"이름"};
+const DESK_SLOTS = ["RESIDENT_REGISTRATION_NUMBER","PHONE_NUMBER","EMAIL","ADDRESS","ACCOUNT_NUMBER","CARD_NUMBER"];   // 후보 카드에 늘 보여 줄 칸 (빈칸이면 '없음')
+const DESK_ROLE = {customer:"고객", employee:"직원", unknown:"미확인", manager:"관리자", agent:"상담원"};
+let _deskNames = [], _deskCur = null, _deskData = null, _deskRaw = {}, _deskPick = null;
+
+function deskLabel(t){ const m = /^<([A-Z_]+)_[0-9a-f]+>$/.exec(t||""); return m ? m[1] : ""; }
+function deskColor(letter){ const i = letter.charCodeAt(0) - 65; return DESK_COLORS[(i >= 0 ? i : 0) % DESK_COLORS.length]; }
+function deskVal(t){ return _deskRaw[t] ? esc(_deskRaw[t]) : `<span class="missing">${esc(DESK_LABEL[deskLabel(t)]||deskLabel(t))} (가림)</span>`; }
+
+function openDesk(){
+  if(_restoreMode){ loadDeskNames(); return; }                                   // 이미 복원 모드면 바로
+  document.getElementById("deskNames").innerHTML = "";
+  document.getElementById("deskRight").innerHTML =
+    '<div class="desk-empty">이 화면은 2차 인증 후에 열려요. <button class="btn-primary" onclick="openDesk()">비밀번호 입력</button></div>';
+  openSecurityModal(
+    "인물 정리 화면은 후보를 구분하려고 식별자 원문을 보여 줍니다. 비밀번호와 사유를 입력하면 열리고, 문서마다 복원한 내역이 사유와 함께 감사 로그에 남습니다.",
+    () => { setRestoreModeUI(true); loadDeskNames(); },
+    null,                                                                         // 취소하면 아래 안내만 남긴다
+    {restore: true}
+  );
+}
+
+async function loadDeskNames(){
+  const all = document.getElementById("deskAll").checked;
+  document.getElementById("deskNames").innerHTML = '<div style="color:var(--ink2);padding:12px">불러오는 중…</div>';
+  const res = await fetch("/api/admin/person-desk/names?only_ambiguous=" + (!all));
+  if(!res.ok){ document.getElementById("deskNames").textContent = "목록을 불러오지 못했어요."; return; }
+  _deskNames = (await res.json()).items || [];
+  renderDeskNames();
+}
+
+function renderDeskNames(){
+  const f = document.getElementById("deskFilter").value.trim();
+  const list = _deskNames.filter(n => !f || n.name.includes(f));
+  document.getElementById("deskCount").innerHTML = `이름 <b>${list.length}</b>개 (가나다순)`;
+  document.getElementById("deskNames").innerHTML = list.map(n =>
+    `<div class="desk-name${_deskCur===n.token?' on':''}" onclick="openDeskName('${esc(n.token)}')">
+       <span>${esc(n.name)}</span><small>후보 ${n.candidates} · 문서 ${n.docs}</small></div>`).join("");
+}
+
+async function openDeskName(token){
+  _deskCur = token; _deskPick = null; renderDeskNames();
+  const right = document.getElementById("deskRight");
+  right.innerHTML = '<div class="desk-empty">불러오는 중…</div>';
+  const res = await fetch("/api/admin/person-desk/name?token=" + encodeURIComponent(token));
+  if(!res.ok){ right.innerHTML = '<div class="desk-empty">불러오지 못했어요.</div>'; return; }
+  _deskData = await res.json();
+  _deskRaw = {};
+  renderDesk();
+  await deskRestoreAll();                                                         // 문서마다 원문 복원 (감사 로그)
+  renderDesk();
+}
+
+async function deskRestoreAll(){
+  for(const d of _deskData.docs){
+    const toks = new Set([...d.person_tokens, ...d.identifiers.map(i => i.token)]);
+    const need = [...toks].filter(t => !_deskRaw[t]);
+    if(!need.length) continue;
+    try{
+      const res = await fetch("/api/admin/restore-doc-tokens", {method:"POST", headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({doc_id: d.doc_id, tokens: need})});
+      if(res.status === 403 || res.status === 400){ setRestoreModeUI(false); showAdminToast("복원 모드가 끝났어요. 탭을 다시 열어 주세요."); return; }
+      if(res.ok) Object.assign(_deskRaw, (await res.json()).map || {});
+    }catch(e){ console.warn(e); }
+  }
+}
+
+function deskText(d){                                                             // 가명 본문 → 원문(복원된 것만) + 강조
+  const me = _deskData.token;
+  const ids = new Set(d.identifiers.map(i => i.token));
+  return esc(d.text).replace(/&lt;([A-Z_]+_[0-9a-f]+)&gt;/g, (m, inner) => {
+    const t = `<${inner}>`;
+    const v = _deskRaw[t] ? esc(_deskRaw[t]) : `<span class="tk">${esc(t)}</span>`;
+    if(t === me) return `<span class="me">${v}</span>`;
+    if(ids.has(t)) return `<span class="id">${v}</span>`;
+    return v;
+  });
+}
+
+function renderDesk(){
+  const D = _deskData; if(!D) return;
+  const cards = D.cards.map(c => {
+    const byLab = {}; c.identifiers.forEach(i => (byLab[i.label] = byLab[i.label] || []).push(i.token));
+    const labs = [...new Set([...DESK_SLOTS, ...Object.keys(byLab)])];
+    return `<div class="desk-card" style="border-color:${deskColor(c.letter)}">
+      <h4><span class="desk-letter" style="background:${deskColor(c.letter)}">${c.letter}</span>
+          후보 ${c.letter} · ${c.roles.map(r => DESK_ROLE[r]||r).join("·")}${c.depts.length ? " · " + esc(c.depts.join(", ")) : ""}</h4>
+      ${labs.map(l => `<div class="row"><b>${esc(DESK_LABEL[l]||l)}</b>${(byLab[l]||[]).length ? byLab[l].map(deskVal).join(", ") : '<span class="missing">없음</span>'}</div>`).join("")}
+      <div class="row"><b>문서</b>${c.docs.map(x => esc(x)).join(", ")}</div>
+      <div class="row"><b>판정</b>${esc((c.rules||[]).join(", ") || "-")} ${c.reg_id ? "· 확정 연결" : "· 연결 없음"}</div>
+    </div>`;
+  }).join("");
+  const opts = D.cards.map(c => `<option value="${c.key}">후보 ${c.letter}</option>`).join("");
+  const docs = D.docs.map(d => {
+    const rows = d.rows.map(r => `<span class="desk-letter" style="background:${deskColor(r.letter)}" title="${esc(DESK_ROLE[r.role]||r.role)}">${r.letter}</span>`).join("");
+    const idents = d.identifiers.map(i => {
+      const own = i.owner_letters.length ? `<span class="own">후보 ${i.owner_letters.join("·")} 것</span>`
+               : i.other_owners.length ? `<span class="own other">${esc(i.other_owners.join("·"))} 것</span>`
+               : `<span class="own none">주인 없음</span>`;
+      return `<span class="desk-chip"><span class="lab">${esc(DESK_LABEL[i.label]||i.label)}</span>${deskVal(i.token)} ${own}
+        <select onchange="deskPreview('${esc(d.doc_id)}','${esc(i.token)}',this.value)"><option value="">이 식별자는 → 누구 것?</option>${opts}</select></span>`;
+    }).join("") || '<span style="color:var(--ink2);font-size:12.5px">이름 말고 다른 식별자가 없어요</span>';
+    return `<div class="desk-doc" id="deskdoc-${d.doc_id}">
+      <div class="hd"><span class="no">${d.no}</span><b>${esc(d.doc_id)}</b><span>${esc(d.doc_type)}</span>
+        <span style="margin-left:auto;display:flex;gap:4px;align-items:center">이 문서의 ${esc(D.name)}: ${rows}</span></div>
+      <div class="idents">${idents}</div>
+      <div class="txt">${deskText(d)}</div></div>`;
+  }).join("");
+  document.getElementById("deskRight").innerHTML =
+    `<h3 style="margin:0 0 10px;font-family:'Noto Sans KR'">${esc(D.name)} <small style="font-size:13px;color:var(--ink2);font-weight:400">후보 ${D.cards.length}명 · 문서 ${D.docs.length}건</small>
+       ${D.undo ? '<button class="btn-reset" style="margin-left:8px" onclick="deskUndo()">마지막 붙이기 되돌리기</button>' : ''}</h3>
+     <div class="desk-cards">${cards}</div>${docs}<div id="deskBar"></div>`;
+  if(_deskPick) renderDeskBar();
+}
+
+async function deskPreview(docId, ident, target){
+  if(!target){ _deskPick = null; document.getElementById("deskBar").innerHTML = ""; return; }
+  const body = {name_token: _deskData.token, identifier: ident, target_key: target, origin_doc: docId};
+  const res = await fetch("/api/admin/person-desk/attach-preview", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)});
+  const data = await res.json().catch(() => ({}));
+  if(!res.ok){ showAdminToast(data.detail || "미리보기를 만들지 못했어요."); return; }
+  _deskPick = {body, data};
+  renderDeskBar();
+}
+
+function renderDeskBar(){
+  const {body, data} = _deskPick;
+  const card = _deskData.cards.find(c => c.key === body.target_key);
+  const no = Object.fromEntries(_deskData.docs.map(d => [d.doc_id, d.no]));
+  const word = {already:"이미 후보 "+card.letter, new:"새로 이어짐", conflict:"충돌", ambiguous:"판단 불가", other_owner:"다른 인물 것", unchanged:"변화 없음"};
+  const boxes = data.docs.map(s => `<span class="desk-box ${s.state}" title="${esc(s.doc_id)} · ${word[s.state]}${s.why ? ' · '+esc(s.why) : ''}"
+      onclick="document.getElementById('deskdoc-${s.doc_id}').scrollIntoView({behavior:'smooth',block:'center'})">${no[s.doc_id]||'?'}</span>`).join("");
+  const whys = data.docs.filter(s => s.why).map(s => `<div class="why">${no[s.doc_id]}번 ${esc(s.doc_id)}: ${esc(s.why)}</div>`).join("");
+  document.querySelectorAll(".desk-doc").forEach(el => el.classList.remove("hl"));
+  data.docs.filter(s => s.state === "new").forEach(s => document.getElementById("deskdoc-" + s.doc_id)?.classList.add("hl"));
+  document.getElementById("deskBar").innerHTML = `<div class="desk-bar">
+    <b>${esc(DESK_LABEL[data.label]||data.label)} ${deskVal(body.identifier)}</b> 을(를)
+    <span class="desk-letter" style="background:${deskColor(card.letter)}">${card.letter}</span> 후보 ${card.letter} 것으로 붙이면
+    → 후보 ${card.letter} 문서 <b>${data.summary.target_after}</b>/${data.summary.total}건 (새로 이어짐 <b>${data.summary.new}</b>, 막힘 ${data.summary.blocked})
+    <div class="boxes">${boxes}</div>${whys}
+    <div style="display:flex;gap:8px;justify-content:flex-end;align-items:center;margin-top:6px">
+      <input type="text" id="deskNote" placeholder="메모 (선택)" style="flex:1;max-width:320px">
+      <button class="btn-reset" onclick="_deskPick=null;renderDesk()">취소</button>
+      <button class="btn-primary" ${data.summary.new ? "" : "disabled"} onclick="deskAttach()">확정</button>
+    </div></div>`;
+}
+
+async function deskAttach(){
+  const body = {..._deskPick.body, note: document.getElementById("deskNote").value || null};
+  const res = await fetch("/api/admin/person-desk/attach", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)});
+  const data = await res.json().catch(() => ({}));
+  if(!res.ok){ showAdminToast(data.detail || "붙이지 못했어요."); return; }
+  showAdminToast(`붙였어요. 행 ${data.touched}개를 한 사람으로 이었어요.`);
+  await loadDeskNames();
+  await openDeskName(_deskData.token);
+}
+
+async function deskUndo(){
+  const res = await fetch("/api/admin/person-desk/undo", {method:"POST"});
+  const data = await res.json().catch(() => ({}));
+  if(!res.ok){ showAdminToast(data.detail || "되돌리지 못했어요."); return; }
+  showAdminToast(`되돌렸어요 (행 ${data.restored}개).`);
+  await loadDeskNames();
+  await openDeskName(_deskData.token);
 }
 
 function showTokenReview(){
