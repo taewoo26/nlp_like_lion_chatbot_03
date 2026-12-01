@@ -787,7 +787,10 @@ def check_rows(rows, registry=(), token_info=None, mid_reg=None):
         # v3 이면 mid 도 reg_id 를 받아 resolved 가 된다.
         allowed = {"pending": {"hold"}, "resolved": {"high", "mid"} if mid_reg else {"high"},
                    "unresolved": {"mid", "none", "hold"}}[status]
-        if level not in allowed:
+        manual = r["evidence"].get("method") == "manual"   # 관리자가 인물 정리에서 직접 정한 행
+        if manual and status == "resolved":
+            pass                                           # 규칙 근거(level)와 상관없이 관리자 판단으로 확정할 수 있다
+        elif level not in allowed:
             hint = (" (mid 는 reg_id 를 받지 않습니다. 기준 변경 전에 적재한 데이터라면 --reset 으로 다시 적재하세요)"
                      if status == "resolved" and level == "mid" else "")
             raise ValueError(f"{r['person_id']}: {status} 인데 level 이 {level}{hint}")
@@ -798,7 +801,9 @@ def check_rows(rows, registry=(), token_info=None, mid_reg=None):
                 raise ValueError(f"{r['person_id']}: mid_matched 가 서로 기록되지 않음 ({x})")
             if x in not_same_as(r):
                 raise ValueError(f"{r['person_id']}: 같은 상대가 mid_matched 와 not_same_as 에 함께 있음 ({x})")
-        for x in not_same_as(r):
+        for x, code in not_same_as(r).items():
+            if code == "manual":                           # 관리자 판정은 확정한 쪽에만 적는다 (상대 행은 건드리지 않음)
+                continue
             if x not in by_id or r["person_id"] not in not_same_as(by_id[x]):
                 raise ValueError(f"{r['person_id']}: not_same_as 가 서로 기록되지 않음 ({x})")
             if reg and by_id[x]["reg_id"] == reg:
