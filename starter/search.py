@@ -62,6 +62,53 @@ def mask_query(query, with_records=False):
     return (masked, tokens, records) if with_records else (masked, tokens)
 
 
+# ---------------------------------------------------------------- 상품명 규칙으로 빠진 이름 되살리기 (체크리스트 1번, ITQ012)
+# 탐지기(split_v3)는 이름 바로 뒤에 카드·통장·적금·예금·보험·대출 등이 오면 '도담 체크카드' 같은 상품명으로 보고
+# 이름에서 뺀다 (detection/extra_rules.py _name_context_non_person). 그래서 '채윤호 카드 분실'의 이름이 원문으로 남아
+# LLM·API 응답(masked_query)·감사 로그에 그대로 갔다.
+# 보완: 상품 단어 바로 앞의 낱말을 사람 토큰으로 바꿔 보고, 그 토큰이 문서에 '사람'으로 가려진 적이 있으면
+# 질문에서도 가린다 (rag.chunks.tokens). 사람 토큰은 이름으로 가려진 값에서만 생기므로 문서에 있으면 사람이다.
+# 문서에서 사람으로 본 적이 없는 말('윤슬 적금', '도담 체크카드')은 적재 때 판단과 같게 상품명으로 둔다.
+# 문서 탐지 규칙은 그대로라 다시 적재할 필요가 없다.
+from detection.filters import PRODUCT_AFTER as _PRODUCT_AFTER   # 탐지기와 같은 상품 단어 목록
+_NAME_BEFORE_PRODUCT = re.compile(r"(?<![가-힣])([가-힣]{2,4})(?=" + _PRODUCT_AFTER.pattern + ")")   # 상품 단어 앞 2~4글자 낱말
+
+
+def rescue_product_names(masked_q, q_tokens, q_records, conn=None):
+    """상품명 규칙 때문에 가려지지 않은 이름을 찾아 가린다. 바뀐 (masked_q, q_tokens, q_records) 를 돌려준다.
+    상품 단어가 없는 질문은 DB 에 묻지 않는다. 있으면 토큰 존재 여부만 한 번 묻는다 (인덱스 조회, 수 ms)."""
+    cands = []                                                    # (시작, 끝, 토큰)
+    for m in _NAME_BEFORE_PRODUCT.finditer(masked_q):             # 상품 단어 바로 앞 낱말마다
+        try:
+            normalized = pii_pipeline.normalize_value("person", m.group(1))   # 적재와 같은 이름 정규화
+            token = pii_pipeline.make_token("person", normalized)            # 적재와 같은 사람 토큰
+        except ValueError:                                        # 이름으로 정규화할 수 없는 말이면
+            continue                                              # 건너뜀
+        cands.append((m.start(1), m.end(1), token))               # 후보로 남김
+    if not cands:                                                 # 상품 단어 앞 낱말이 없으면
+        return masked_q, q_tokens, q_records                      # 그대로
+    own = conn is None                                            # 연결을 여기서 열었는지
+    conn = conn or db.search_conn()                               # 검색 계정 (rag 읽기만)
+    try:
+        with conn.cursor() as cur:
+            want = [t for _, _, t in cands]                       # 확인할 사람 토큰들
+            cur.execute("""SELECT DISTINCT t FROM rag.chunks, unnest(tokens) AS t
+                           WHERE tokens && %s::text[] AND t = ANY(%s::text[])""", (want, want))   # 문서에 가려진 적 있는 것만
+            known = {r[0] for r in cur.fetchall()}                # 문서에서 사람으로 가려진 적이 있는 토큰
+    finally:
+        if own:
+            conn.close()
+    hits = [c for c in cands if c[2] in known]                    # 가릴 것
+    if not hits:                                                  # 모두 상품명이면
+        return masked_q, q_tokens, q_records                      # 그대로
+    for s, e, token in sorted(hits, reverse=True):                # 뒤에서부터 바꿔야 앞 위치가 안 밀림
+        masked_q = masked_q[:s] + token + masked_q[e:]            # 이름 → 사람 토큰
+    new = [t for _, _, t in hits if t not in q_tokens]            # 새로 생긴 토큰
+    q_tokens = sorted(set(q_tokens) | set(new))                   # 검색 토큰에 추가 (인물 조건으로 쓰임)
+    q_records = list(q_records) + [{"token": t, "label": "person"} for t in dict.fromkeys(new)]   # 인물 후보 조회용
+    return masked_q, q_tokens, q_records
+
+
 def keep_unknown_role():
     """PERSON_RULES=v3: 질문에 역할 조건이 있어도 역할 미정(unknown) 후보는 빼지 않는다.
     역할이 분명히 다른 후보만 제외한다 (인물사전을 끈 검색의 역할 처리와 같은 방식). v1 은 정확히 일치하는 역할만."""
@@ -178,6 +225,9 @@ def search(query, k=10, conn=None, with_meta=False, reg_id=None, context=None, s
     else:
         masked_q, q_tokens = mask_query(query)
         q_records = []
+    masked_q, q_tokens, q_records = rescue_product_names(masked_q, q_tokens, q_records, conn)   # '채윤호 카드' 의 이름 가리기
+    if not dict_on:                                                   # 인물 사전을 끈 설정은
+        q_records = []                                                # 예전처럼 인물 후보 조회를 하지 않는다
     masked_q = clarify.mask_phone_tail(masked_q)                      # '끝자리 4083' 의 숫자도 토큰으로 (LLM·로그에 원문 X)
     merged = None                                                     # 이어받기 결과
     if context:                                                       # 직전 재질문이 있으면
