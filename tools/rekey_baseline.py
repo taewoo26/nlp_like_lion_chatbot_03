@@ -23,7 +23,7 @@ from pathlib import Path
 
 import psycopg
 
-from starter import config
+from starter import config, db, pii_pipeline
 from starter.pii_pipeline import embedding_text
 
 TOKEN_RE = re.compile(r"<([A-Z][A-Z_]*)_[0-9a-f]{8,}>")
@@ -118,7 +118,7 @@ def collect(conn):
                             "owner_emp_id": emp, "status": status, "rule_id": rule}
 
     return {
-        "key_fingerprint": sha(config.HMAC_KEY or ""),          # ingest.py 와 같은 방식(앞 16자리)
+        "key_fingerprint": pii_pipeline.key_fingerprint(),     # 지금 쓰는 번호의 키 (main 에서 정함)
         "value_counts": canon.value_counts,                    # 라벨별 서로 다른 값 수
         "unmapped": dict(canon.unmapped),                      # token_map 에 없는 토큰 (0이어야 정상)
         "sections": {"chunks": chunks, "persons": persons, "registry": registry,
@@ -215,6 +215,8 @@ def main(argv=None):
 
     with psycopg.connect(config._SUPERUSER_DSN, connect_timeout=5) as conn:
         conn.read_only = True
+        with conn.cursor() as cur:                     # 끝자리 토큰을 지금 쓰는 번호의 키로 다시 만들기 위해
+            pii_pipeline.activate_key(db.active_key_version(cur))
         data = collect(conn)
         conn.rollback()
     out = Path(a.out)

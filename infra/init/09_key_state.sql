@@ -33,6 +33,9 @@ ALTER TABLE audit.query_log ADD COLUMN IF NOT EXISTS key_version INTEGER;
 GRANT USAGE ON SCHEMA policy TO pii_ingest;               -- pii_search·vault_user 는 06_grants.sh 에서 이미 USAGE
 GRANT SELECT ON policy.key_state TO pii_search, pii_ingest, vault_user;
 GRANT INSERT, UPDATE ON policy.key_state TO pii_reset;
+-- 교체(tools/rotate_hmac.py --apply, app_reset 계정)는 새 토큰 행을 넣고 옛 토큰 행을 지운다.
+-- 적재 계정(pii_ingest)은 여전히 토큰을 지울 수 없다 (06_grants.sh '토큰은 지우지 않음').
+GRANT DELETE ON vault.token_map TO pii_reset;
 
 COMMENT ON TABLE policy.key_state IS 'HMAC 키 버전 (키 값은 .env, 여기에는 번호·fingerprint·상태만)';
 COMMENT ON COLUMN policy.key_state.version IS '키 번호 (.env 의 HMAC_KEY_V{번호})';

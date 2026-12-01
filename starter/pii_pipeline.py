@@ -55,6 +55,7 @@ v5 추가
 import contextvars
 import hashlib
 import hmac
+import os
 import re
 import unicodedata
 from contextlib import contextmanager
@@ -190,14 +191,28 @@ def region_prefix(address):
 # 키 버전 (HMAC 키 교체). 키는 .env 의 HMAC_KEY_V{n}, 지금 쓰는 번호는 DB policy.key_state(활성 1개).
 #   - 서버(chat.answer)·적재는 DB 에서 활성 번호를 읽어 use_key()/activate_key() 로 정한다.
 #   - 번호를 정하지 않은 코드(평가 스크립트·테스트)는 예전처럼 HMAC_KEY 를 쓴다.
-#   - HMAC_KEY_V1 이 없으면 HMAC_KEY 를 1번 키로 본다 (교체 전 .env 를 그대로 쓰기 위해).
+#   - HMAC_KEY 는 HMAC_KEY_VERSION 번(기본 1) 키다. 교체 전 .env 를 그대로 쓰면 HMAC_KEY = 1번 키.
+#     교체를 마치면(tools/rotate_hmac.py --finish) HMAC_KEY 를 새 키로, HMAC_KEY_VERSION 을 새 번호로 바꾼다.
+#   - 환경변수에 HMAC_KEY_V{n} 이 없으면 .env 파일을 다시 읽는다: 켜져 있는 서버가 재시작 없이 새 키를 찾는다.
 _KEY_VERSION = contextvars.ContextVar("hmac_key_version", default=None)
+
+
+def _env_file_value(name):
+    """.env 파일에서 다시 읽는다. 찾으면 이 프로세스 환경에도 넣어 다음부터는 파일을 읽지 않는다."""
+    from dotenv import dotenv_values
+    value = dotenv_values(config.ROOT / ".env").get(name)
+    if value:
+        os.environ[name] = value
+    return value
 
 
 def key_for(version):
     """버전 번호의 키(bytes). 없으면 RuntimeError (그 번호의 키를 이 프로세스가 갖고 있지 않음)."""
     version = int(version)
-    raw = config.env(f"HMAC_KEY_V{version}") or (config.HMAC_KEY if version == 1 else "")
+    name = f"HMAC_KEY_V{version}"
+    raw = config.env(name) or _env_file_value(name)
+    if not raw and version == int(config.env("HMAC_KEY_VERSION") or 1):
+        raw = config.HMAC_KEY
     if not raw or not raw.strip():
         raise RuntimeError(f"HMAC 키 {version}번이 없습니다. .env 에 HMAC_KEY_V{version} 을 넣으세요.")
     return raw.encode()
