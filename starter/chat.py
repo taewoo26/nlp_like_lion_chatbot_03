@@ -50,7 +50,8 @@ SYSTEM = """당신은 금융사 사내 문서 검색 도우미입니다. 아래 
    찾는 대상이 문서에 없으면 "제공된 문서에서는 확인되지 않습니다"로 시작하세요.
    같은 사람·같은 값이 나와도 질문의 주제와 다른 종류의 문서(예: 불만 접수를 물었는데 보이스피싱 피해 접수)는 찾는 대상이 아닙니다.
 2. 근거가 된 문서가 있으면 답의 마지막 줄에 "근거:" 뒤로 대괄호 안에 문서ID를 쓰고, 문서 종류·날짜를 짧게 밝히세요.
-   문서ID는 질문 아래 "인용할 수 있는 문서ID" 목록에 있는 것만, 글자 그대로 옮기세요. 목록에 없는 ID를 만들지 마세요.
+   문서ID는 각 문서 맨 위 대괄호 줄에 있는 것을 대괄호까지 글자 그대로 옮기고, 실제로 답의 근거가 된 문서만 쓰세요.
+   받은 문서에 없는 ID를 만들지 마세요.
 3. 질문에 토큰이 있으면, 같은 토큰이 나오는 문서 또는 시스템이 동일인 연결을 확인한 문서만 근거로 쓰세요.
 4. 문서 위에 "(시스템 확인)" 줄이 있으면 그 토큰이 문서에 실제로 있다는 뜻입니다. 그 줄의 항목명
    (연락처·신청인·출금 계좌 등)을 근거로, 그 값이 어떤 문서에 어떤 용도로 나오는지 답하세요.
@@ -108,6 +109,8 @@ _CITE_LABELED = re.compile(rf"\[\s*문서\s?ID\s*[:：]\s*({_DOC_ID})\s*\]")
 _CITE_PLACEHOLDER_THEN_ID = re.compile(rf"\[\s*문서\s?ID\s*\]\s*({_DOC_ID})\b")
 # 바로잡을 대상: [문서ID 모양] 또는 자리 표시 [문서ID] 를 그대로 베낀 것
 CITE = re.compile(rf"\[({_DOC_ID}|문서\s?ID)\]([ \t]?)")   # 뒤 빈칸 하나는 지울 때 같이 지운다
+# 대괄호 없이 쓴 문서ID (근거: IT0001, IT0002). 앞뒤가 영문·숫자·_·[ ] 가 아닐 때만 (한글이 붙어 있어도 잡는다)
+BARE_ID = re.compile(rf"(?<![\[A-Za-z0-9_])({_DOC_ID})(?![\]A-Za-z0-9_])")
 
 
 def _fix_citations(text, doc_ids):
@@ -115,7 +118,8 @@ def _fix_citations(text, doc_ids):
     - 넘긴 문서 ID면 그대로 둔다
     - 숫자가 같은 넘긴 문서가 하나뿐이면 그 ID로 고친다 ([H0015] → [IT0015], 앞글자만 틀린 경우)
     - 넘긴 문서가 1건뿐이면 그 ID로 고친다 ([H0000]·[문서ID] → [IT0068], LLM이 본 문서가 그것뿐이므로)
-    - 그 밖(넘기지 않은 문서, 고를 수 없는 자리 표시)은 지운다"""
+    - 그 밖(넘기지 않은 문서, 고를 수 없는 자리 표시)은 지운다
+    - 대괄호 없이 쓴 넘긴 문서 ID 는 대괄호를 씌운다 (IT0001 → [IT0001], 화면·채점이 인용으로 알아보게)"""
     ids = list(doc_ids)
     text = _CITE_LABELED.sub(r"[\1]", text)
     text = _CITE_PLACEHOLDER_THEN_ID.sub(r"[\1]", text)
@@ -131,7 +135,8 @@ def _fix_citations(text, doc_ids):
         if len(ids) == 1:
             return f"[{ids[0]}]{space}"
         return ""                                  # 인용과 뒤 빈칸을 함께 지운다
-    return CITE.sub(fix, text)
+    text = CITE.sub(fix, text)
+    return BARE_ID.sub(lambda m: f"[{m.group(1)}]" if m.group(1) in ids else m.group(0), text)
 
 
 def _stray_tokens(text, known):
@@ -222,10 +227,9 @@ def _answer(masked_q, q_tokens, docs, meta):
         return result
     if not config.LLM_API_KEY:
         return _rechecked(result, "search_only")
-    ids_note = "\n인용할 수 있는 문서ID: " + ", ".join(d["doc_id"] for d in docs)   # 인용 번호를 이 목록에서만 고르게 한다
     payload = {"model": config.LLM_MODEL, "temperature": 0,
                "messages": [{"role": "system", "content": SYSTEM},
-                            {"role": "user", "content": f"문서:\n{context}\n\n질문: {masked_q}{token_note}{ids_note}"}]}
+                            {"role": "user", "content": f"문서:\n{context}\n\n질문: {masked_q}{token_note}"}]}
     payload.update(_llm_options())
     r = _post_llm(payload)
     known = set(q_tokens) | {t for d in docs for t in TOKEN.findall(d["masked_text"])}
