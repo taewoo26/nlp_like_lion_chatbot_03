@@ -85,6 +85,40 @@ main{overflow-y:auto;padding:28px 32px 40px;position:relative}
 .review-banner .value{font-family:"Noto Sans KR";font-weight:700;font-size:42px;line-height:1.2}
 .review-banner .value small{font-size:20px;font-weight:400}
 .review-banner .sub{margin-top:8px;font-size:13.5px;opacity:.8}
+/* 검수 대기: 남은 건수 대신 진행률을 크게, 남은 건수는 가릴 수 있게 */
+.review-banner .bar{height:8px;border-radius:99px;background:rgba(255,255,255,.22);margin-top:12px;overflow:hidden}
+.review-banner .bar i{display:block;height:100%;border-radius:99px;background:#fff;transition:width .6s}
+.mask-num{transition:filter .2s}
+.hide-nums .mask-num{filter:blur(7px);user-select:none}
+.num-toggle{font-size:12.5px;padding:6px 12px;border-radius:999px;border:1px solid var(--line);background:#fff;color:var(--ink2);cursor:pointer;white-space:nowrap}
+.num-toggle:hover{border-color:var(--cap);color:var(--cap)}
+/* 사용 현황 */
+.act-head{display:flex;align-items:baseline;justify-content:space-between;margin:28px 0 12px}
+.act-head h3{font-size:18px}
+.act-head small{color:var(--ink2);font-size:12.5px}
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:14px}
+.kpi{background:var(--wall);border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px}
+.kpi .k{font-size:12.5px;color:var(--ink2);display:flex;align-items:center;gap:6px}
+.kpi .v{font-size:28px;font-weight:700;margin-top:4px;font-variant-numeric:tabular-nums}
+.kpi .v small{font-size:14px;font-weight:400;color:var(--ink2);margin-left:2px}
+.kpi .s{font-size:12px;color:var(--ink2);margin-top:2px}
+.live-dot{width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 0 rgba(63,143,107,.5);animation:live 2s infinite}
+@keyframes live{0%{box-shadow:0 0 0 0 rgba(63,143,107,.45)}70%{box-shadow:0 0 0 8px rgba(63,143,107,0)}100%{box-shadow:0 0 0 0 rgba(63,143,107,0)}}
+.charts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-bottom:20px}
+.chart-card{background:var(--wall);border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px 10px;position:relative}
+.chart-card h4{font-size:14px;margin-bottom:2px}
+.chart-card .cap{font-size:12px;color:var(--ink2);margin-bottom:8px}
+.chart-card svg{display:block;width:100%;height:auto;overflow:visible}
+.chart-card .ax{font-size:10.5px;fill:var(--ink2)}
+.chart-card .gl{stroke:var(--line);stroke-width:1}
+.chart-card .bar{fill:var(--cap)}
+.chart-card .bar.dim{fill:#9fb7b9}
+.chart-card .hit{fill:transparent;cursor:default}
+.chart-card .hit:hover + .bar,.chart-card g.b:hover .bar{fill:var(--cap2)}
+.chart-card .lbl{font-size:11px;fill:var(--ink)}
+.chart-tip{position:fixed;pointer-events:none;background:var(--ink);color:#fff;font-size:12px;padding:6px 9px;border-radius:8px;white-space:nowrap;z-index:50;display:none}
+.chart-empty{color:var(--ink2);font-size:13px;padding:30px 0;text-align:center}
+@media (max-width:1100px){.kpis{grid-template-columns:repeat(2,1fr)}.charts{grid-template-columns:1fr}}
 
 /* ── 하단 안내 카드 ── */
 .info-row{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:20px}
@@ -417,7 +451,10 @@ main{overflow-y:auto;padding:28px 32px 40px;position:relative}
     <section id="page-dashboard" class="page-section active">
       <div class="main-header">
         <h2>오늘의 창구 현황</h2>
-        <span class="scope">표시 범위: 내 doc type 권한(전체) 기준</span>
+        <span style="display:flex;align-items:center;gap:12px">
+          <span class="scope">표시 범위: 내 doc type 권한(전체) 기준</span>
+          <button class="num-toggle" id="numToggle" onclick="toggleNums()">👁 남은 건수 보기</button>
+        </span>
       </div>
 
       <div class="stats">
@@ -440,18 +477,20 @@ main{overflow-y:auto;padding:28px 32px 40px;position:relative}
 
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:20px">
         <div class="review-banner" style="cursor:pointer" onclick="showTokenReview()">
-          <div class="label">인물 검수 대기</div>
-          <div class="value" id="reviewCount">-<small>건</small></div>
+          <div class="label">인물 검수 진행률</div>
+          <div class="value" id="reviewCount">-<small>%</small></div>
+          <div class="bar"><i id="reviewBar" style="width:0"></i></div>
           <div class="sub" id="reviewSub">조회 중…</div>
         </div>
         <div class="review-banner" style="cursor:pointer;background:var(--wood)" onclick="showPage('detection-review')">
-          <div class="label">탐지 검수 대기</div>
-          <div class="value" id="detectionReviewCount">-<small>건</small></div>
+          <div class="label">탐지 검수 진행률</div>
+          <div class="value" id="detectionReviewCount">-<small>%</small></div>
+          <div class="bar"><i id="detectionBar" style="width:0"></i></div>
           <div class="sub" id="detectionReviewSub">조회 중…</div>
         </div>
       </div>
 
-      <div class="stat-row" style="margin-bottom:16px">
+      <div class="stat-row" style="margin-bottom:16px;display:grid;grid-template-columns:1fr 1fr;gap:16px">   <!-- 피드백 두 칸 나란히 -->
         <div class="stat-card" style="cursor:pointer" onclick="showPage('feedback')">
           <div class="label">👍 피드백</div>
           <div class="value" id="feedbackGoodCount">-<small>건</small></div>
@@ -463,6 +502,21 @@ main{overflow-y:auto;padding:28px 32px 40px;position:relative}
           <div class="sub" id="feedbackBadSub">틀린 답</div>
         </div>
       </div>
+
+      <div class="act-head"><h3>사용 현황</h3><small id="actUpdated">불러오는 중…</small></div>
+      <div class="kpis">
+        <div class="kpi"><div class="k"><span class="live-dot"></span>지금 접속 중</div><div class="v" id="kpiOnline">-<small>명</small></div><div class="s" id="kpiOnlineSub">최근 5분 안에 활동</div></div>
+        <div class="kpi"><div class="k">오늘 질의</div><div class="v" id="kpiQueries">-<small>건</small></div><div class="s">챗봇에 들어온 질문</div></div>
+        <div class="kpi"><div class="k">오늘 사용한 사람</div><div class="v" id="kpiUsers">-<small>명</small></div><div class="s">질문한 사번 수</div></div>
+        <div class="kpi"><div class="k">오늘 원문 복원</div><div class="v" id="kpiRestores">-<small>건</small></div><div class="s">사유와 함께 감사 로그에 남은 수</div></div>
+      </div>
+      <div class="charts">
+        <div class="chart-card"><h4>최근 14일 질의 수</h4><div class="cap">하루에 챗봇에 들어온 질문 수</div><div id="chartQueries"></div></div>
+        <div class="chart-card"><h4>오늘 시간대별 질의</h4><div class="cap">0시 ~ 23시</div><div id="chartHours"></div></div>
+        <div class="chart-card"><h4>최근 14일 적재 문서</h4><div class="cap">처음 적재된 날 기준 문서 수</div><div id="chartDocsDay"></div></div>
+        <div class="chart-card"><h4>문서 종류별 적재</h4><div class="cap">doc type 별 문서 수</div><div id="chartDocsType"></div></div>
+      </div>
+      <div class="chart-tip" id="chartTip"></div>
 
       <div class="info-row">
         <div class="info-card">
@@ -516,6 +570,16 @@ main{overflow-y:auto;padding:28px 32px 40px;position:relative}
           <label>적재 종료일</label>
           <input type="date" id="filterDateTo">
         </div>
+        <div class="filter-group">
+          <label for="docSortSel">정렬</label>
+          <select id="docSortSel" onchange="pickDocSort(this.value)">
+            <option value="created_at|desc">최근 적재순</option>
+            <option value="created_at|asc">오래된 적재순</option>
+            <option value="doc_id|asc">문서 ID순</option>
+            <option value="doc_id|desc">문서 ID 역순</option>
+            <option value="doc_type|asc">doc type순</option>
+          </select>
+        </div>
         <button class="btn-primary" onclick="filterDocs()">조회</button>
         <button class="btn-restore" id="restoreModeBtn" onclick="toggleRestoreMode()">🔓 원문 복원</button>
       </div>
@@ -526,7 +590,7 @@ main{overflow-y:auto;padding:28px 32px 40px;position:relative}
             <th class="sortable" data-sort="doc_id" onclick="sortDocs(this)">문서 ID<span class="sort-arrow">↕</span></th>
             <th class="sortable" data-sort="doc_type" onclick="sortDocs(this)">doc type<span class="sort-arrow">↕</span></th>
             <th>적재 상태</th>
-            <th class="sortable desc" data-sort="created_at" onclick="sortDocs(this)">적재일<span class="sort-arrow">↓</span></th>
+            <th class="sortable desc" data-sort="created_at" onclick="sortDocs(this)">적재 시각<span class="sort-arrow">↓</span></th>
             <th class="sortable" data-sort="chunk_count" onclick="sortDocs(this)">청크<span class="sort-arrow">↕</span></th>
             <th>작업</th>
           </tr>
@@ -620,6 +684,10 @@ main{overflow-y:auto;padding:28px 32px 40px;position:relative}
               <option>ACCOUNT</option><option>ADDRESS</option><option>CARD_NUMBER</option>
             </select>
           </div>
+          <div class="filter-group">
+            <label for="tokenSort">정렬</label>
+            <select id="tokenSort" onchange="searchTokens(1)"><option value="recent">최근 적재순</option><option value="old">오래된 적재순</option><option value="name">가나다·abc순</option><option value="label">라벨별</option></select>
+          </div>
           <button class="btn-primary" onclick="searchTokens(1)">조회</button>
           <button class="btn-reset" onclick="resetTokenFilter()">초기화</button>
         </div>
@@ -650,6 +718,10 @@ main{overflow-y:auto;padding:28px 32px 40px;position:relative}
               <option value="resolved">확정</option>
               <option value="pending">임시</option>
             </select>
+          </div>
+          <div class="filter-group">
+            <label for="personSort">정렬</label>
+            <select id="personSort" onchange="searchPersons(1)"><option value="recent">최근 적재순</option><option value="old">오래된 적재순</option><option value="name">이름 가나다순</option><option value="doc">문서 ID순</option></select>
           </div>
           <button class="btn-primary" onclick="searchPersons(1)">조회</button>
           <button class="btn-reset" onclick="resetPersonFilter()">초기화</button>
@@ -686,6 +758,10 @@ main{overflow-y:auto;padding:28px 32px 40px;position:relative}
               <option value="unresolved">미해결</option>
               <option value="resolved">해결</option>
             </select>
+          </div>
+          <div class="filter-group">
+            <label for="reviewSort">정렬</label>
+            <select id="reviewSort" onchange="loadReviews(1)"><option value="priority">처리할 것 먼저</option><option value="name">이름 가나다순</option><option value="doc">문서 ID순</option><option value="recent">최근 적재순</option></select>
           </div>
           <button class="btn-primary" onclick="loadReviews(1)">조회</button>
           <button class="btn-reset" onclick="resetReviewFilter()">초기화</button>
@@ -1115,7 +1191,7 @@ function showPage(id){
   document.querySelectorAll(".page-section").forEach(s => s.classList.remove("active"));
   const el = document.getElementById("page-" + id);
   if(el) el.classList.add("active");
-  if(id === "dashboard") loadStats();
+  if(id === "dashboard"){ applyNums(); loadStats(); }
   if(id === "docs") loadDocs(1);
   if(id === "tokens") searchTokens(1);
   if(id === "logs") loadQueryLogs(1);
@@ -1339,6 +1415,22 @@ async function loadDocDetail(docId, btn){
 function filterDocs(){ loadDocs(1); }
 
 /* ── 문서 정렬 ── */
+function pickDocSort(v){                                                           // 정렬 선택 상자 → 머리글 화살표도 같이
+  const [col, order] = v.split("|");
+  _docsSort = col; _docsOrder = order;
+  docSortArrows();
+  loadDocs(1);
+}
+function docSortArrows(){
+  document.querySelectorAll("#docsTable .sortable").forEach(h => {
+    const on = h.dataset.sort === _docsSort;
+    h.classList.toggle("asc", on && _docsOrder === "asc"); h.classList.toggle("desc", on && _docsOrder === "desc");
+    h.querySelector(".sort-arrow").textContent = on ? (_docsOrder === "asc" ? "↑" : "↓") : "↕";
+  });
+  const sel = document.getElementById("docSortSel"), v = `${_docsSort}|${_docsOrder}`;
+  sel.value = [...sel.options].some(o => o.value === v) ? v : "";                    // 목록에 없는 조합(청크 수 등)이면 비움
+}
+
 function sortDocs(th){
   const col = th.dataset.sort;
   if(_docsSort === col){
@@ -1351,8 +1443,7 @@ function sortDocs(th){
     h.classList.remove("asc","desc");
     h.querySelector(".sort-arrow").textContent = "↕";
   });
-  th.classList.add(_docsOrder);
-  th.querySelector(".sort-arrow").textContent = _docsOrder === "asc" ? "↑" : "↓";
+  docSortArrows();                                                                   // 선택 상자도 같이 맞춘다
   loadDocs(1);
 }
 
@@ -1461,6 +1552,7 @@ async function loadReviews(page){
   const params = new URLSearchParams({page: _reviewPage, size: 20});
   if(q) params.set("q", q);
   if(status) params.set("status", status);
+  params.set("sort", document.getElementById("reviewSort").value);                  // 정렬 방식
   try {
     const res = await fetch("/api/admin/review?" + params);
     if(!res.ok) throw new Error(res.status);
@@ -1550,6 +1642,7 @@ async function updateReviewStatus(personId, newStatus, btn){
 function resetReviewFilter(){
   document.getElementById("reviewSearchInput").value = "";
   document.getElementById("filterReviewStatus").value = "";
+  document.getElementById("reviewSort").value = "priority";
   loadReviews(1);
 }
 
@@ -1904,6 +1997,105 @@ function renderJobProgress(job){
 }
 
 /* ── 대시보드 통계 조회 ── */
+/* ── 대시보드: 남은 건수 가리기 ── */
+function numsHidden(){ try { return localStorage.getItem("dash_show_nums") !== "1"; } catch(e){ return true; } }   // 기본은 가림
+function applyNums(){
+  const hide = numsHidden();
+  document.getElementById("page-dashboard").classList.toggle("hide-nums", hide);
+  document.getElementById("numToggle").textContent = hide ? "👁 남은 건수 보기" : "🙈 남은 건수 가리기";
+}
+function toggleNums(){
+  try { localStorage.setItem("dash_show_nums", numsHidden() ? "1" : "0"); } catch(e){}   // 이 브라우저에만 기억
+  applyNums();
+}
+
+/* ── 대시보드: 사용 현황 그래프 (외부 라이브러리 없이 SVG) ── */
+let _actTimer = null;
+async function loadActivity(){
+  clearTimeout(_actTimer);
+  try {
+    const res = await fetch("/api/admin/dashboard-activity?days=14");
+    if(!res.ok) throw new Error(res.status);
+    const a = await res.json();
+    document.getElementById("kpiOnline").innerHTML = `${a.online}<small>명</small>`;
+    const lv = Object.entries(a.online_by_level || {}).map(([k, v]) => `${k} ${v}`).join(" · ");
+    document.getElementById("kpiOnlineSub").textContent = `최근 ${a.online_window_min}분 안에 활동` + (lv ? ` · ${lv}` : "");
+    document.getElementById("kpiQueries").innerHTML = `${a.queries_today.toLocaleString()}<small>건</small>`;
+    document.getElementById("kpiUsers").innerHTML = `${a.users_today.toLocaleString()}<small>명</small>`;
+    document.getElementById("kpiRestores").innerHTML = `${a.restores_today.toLocaleString()}<small>건</small>`;
+    const md = d => d.slice(5).replace("-", "/");                                     // '12/01'
+    barChart("chartQueries", a.queries_by_day.map(x => ({label: md(x.day), value: x.count, tip: `${x.day} · 질의 ${x.count}건`})), {labelEvery: 2, lastStrong: true});
+    const nowH = new Date().getHours();
+    barChart("chartHours", a.queries_today_by_hour.map(x => ({label: String(x.hour), value: x.count, tip: `${x.hour}시 · 질의 ${x.count}건`, dim: x.hour > nowH})), {labelEvery: 3});
+    barChart("chartDocsDay", a.docs_by_day.map(x => ({label: md(x.day), value: x.count, tip: `${x.day} · 문서 ${x.count}건`})), {labelEvery: 2, lastStrong: true});
+    hbarChart("chartDocsType", a.docs_by_type.map(x => ({label: x.doc_type, value: x.count, tip: `${x.doc_type} · 문서 ${x.count}건`})));
+    const t = new Date();
+    document.getElementById("actUpdated").textContent = `${String(t.getHours()).padStart(2,"0")}:${String(t.getMinutes()).padStart(2,"0")} 기준 · 1분마다 새로 고침`;
+  } catch(e){
+    console.warn("사용 현황 조회 실패:", e);
+    document.getElementById("actUpdated").textContent = "불러오지 못했어요";
+  }
+  if(document.getElementById("page-dashboard").classList.contains("active"))           // 대시보드를 보고 있을 때만 1분마다
+    _actTimer = setTimeout(loadActivity, 60000);
+}
+
+function niceMax(v){                                                              // 축 최댓값을 보기 좋은 수로 (1·2·5 단위)
+  if(v <= 4) return 4;
+  const p = Math.pow(10, Math.floor(Math.log10(v))), n = v / p;
+  return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * p;
+}
+function chartTip(e, text){
+  const tip = document.getElementById("chartTip");
+  if(!text){ tip.style.display = "none"; return; }
+  tip.textContent = text; tip.style.display = "block";
+  tip.style.left = (e.clientX + 12) + "px"; tip.style.top = (e.clientY - 34) + "px";
+}
+
+function barChart(id, data, opt = {}){                                            // 세로 막대 (한 계열, 아래가 기준선)
+  const el = document.getElementById(id);
+  if(!data.length || data.every(d => !d.value)){ el.innerHTML = '<div class="chart-empty">아직 기록이 없어요</div>'; return; }
+  const W = 520, H = 170, L = 30, R = 6, T = 10, B = 22;                          // 그림 크기와 여백
+  const max = niceMax(Math.max(...data.map(d => d.value)));
+  const step = (W - L - R) / data.length, bw = Math.max(4, Math.min(28, step - 4)); // 막대 사이 간격 4px 이상
+  const y = v => T + (H - T - B) * (1 - v / max);
+  let g = "";
+  for(let i = 0; i <= 2; i++){                                                    // 가로 눈금 3줄 (0, 절반, 최대)
+    const v = max * i / 2, yy = y(v);
+    g += `<line class="gl" x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}"/><text class="ax" x="${L - 6}" y="${yy + 3.5}" text-anchor="end">${Math.round(v).toLocaleString()}</text>`;
+  }
+  data.forEach((d, i) => {
+    const x = L + step * i + (step - bw) / 2, top = y(d.value), base = y(0), h = base - top;
+    const r = Math.min(4, h);                                                     // 위쪽만 둥글게 (기준선 쪽은 각지게)
+    const path = h > 0 ? `M${x},${base}V${top + r}Q${x},${top} ${x + r},${top}H${x + bw - r}Q${x + bw},${top} ${x + bw},${top + r}V${base}Z` : "";
+    const cls = d.dim ? "bar dim" : "bar";
+    const strong = opt.lastStrong && i === data.length - 1 && d.value ? `<text class="lbl" x="${x + bw / 2}" y="${top - 4}" text-anchor="middle">${d.value}</text>` : "";
+    g += `<g class="b" onmousemove="chartTip(event,'${esc(d.tip)}')" onmouseleave="chartTip(event,null)">
+            <rect class="hit" x="${L + step * i}" y="${T}" width="${step}" height="${H - T - B}"/>${path ? `<path class="${cls}" d="${path}"/>` : ""}${strong}</g>`;
+    if(i % (opt.labelEvery || 1) === 0 || i === data.length - 1)
+      g += `<text class="ax" x="${x + bw / 2}" y="${H - 6}" text-anchor="middle">${esc(d.label)}</text>`;
+  });
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(el.previousElementSibling?.textContent || "")}">${g}</svg>`;
+}
+
+function hbarChart(id, data){                                                     // 가로 막대 (종류별 비교, 값은 막대 끝에)
+  const el = document.getElementById(id);
+  if(!data.length){ el.innerHTML = '<div class="chart-empty">아직 기록이 없어요</div>'; return; }
+  const top = data.slice(0, 8);                                                   // 8개까지 보이고 나머지는 '기타'
+  if(data.length > 8) top.push({label: "기타", value: data.slice(8).reduce((s, d) => s + d.value, 0), tip: `기타 ${data.length - 8}종`});
+  const W = 520, rowH = 19, L = 92, R = 40, H = top.length * rowH + 4;
+  const max = Math.max(...top.map(d => d.value));
+  let g = "";
+  top.forEach((d, i) => {
+    const yy = 2 + i * rowH, w = Math.max(2, (W - L - R) * d.value / max), bh = rowH - 6, r = Math.min(4, w);
+    const path = `M${L},${yy}H${L + w - r}Q${L + w},${yy} ${L + w},${yy + r}V${yy + bh - r}Q${L + w},${yy + bh} ${L + w - r},${yy + bh}H${L}Z`;
+    g += `<g class="b" onmousemove="chartTip(event,'${esc(d.tip || d.label)}')" onmouseleave="chartTip(event,null)">
+            <rect class="hit" x="0" y="${yy - 2}" width="${W}" height="${rowH}"/>
+            <text class="ax" x="${L - 8}" y="${yy + bh - 3}" text-anchor="end">${esc(d.label.length > 9 ? d.label.slice(0, 8) + "…" : d.label)}</text>
+            <path class="bar" d="${path}"/><text class="lbl" x="${L + w + 6}" y="${yy + bh - 3}">${d.value.toLocaleString()}</text></g>`;
+  });
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="문서 종류별 적재">${g}</svg>`;
+}
+
 async function loadStats(){
   try {
     const res = await fetch("/api/admin/stats");
@@ -1914,13 +2106,21 @@ async function loadStats(){
     document.getElementById("todayDocs").innerHTML = `${s.today_docs.toLocaleString()}<small>건</small>`;
     document.getElementById("failDocs").innerHTML = `${s.fail_docs.toLocaleString()}<small>건</small>`;
 
-    const reviewTotal = s.review_pending + s.review_unresolved;
-    document.getElementById("reviewCount").innerHTML = `${reviewTotal.toLocaleString()}<small>건</small>`;
-    document.getElementById("reviewSub").textContent =
-      `미결 ${s.review_pending} · 미해결 ${s.review_unresolved} · 해결 ${s.review_resolved}`;
-    const drCount = s.detection_unreviewed || 0;
-    document.getElementById("detectionReviewCount").innerHTML = `${drCount.toLocaleString()}<small>건</small>`;
-    document.getElementById("detectionReviewSub").textContent = drCount > 0 ? "미검수 토큰이 있어요" : "모든 토큰 검수 완료";
+    const reviewTotal = s.review_pending + s.review_unresolved;                        // 남은 인물 검수
+    const reviewAll = reviewTotal + s.review_resolved;
+    const rPct = reviewAll ? Math.floor(s.review_resolved / reviewAll * 100) : 100;     // 처리한 비율 (내림: 100%는 다 끝났을 때만)
+    document.getElementById("reviewCount").innerHTML = `${rPct}<small>% 처리</small>`;
+    document.getElementById("reviewBar").style.width = rPct + "%";
+    document.getElementById("reviewSub").innerHTML = reviewTotal
+      ? `남은 검수 <b class="mask-num">${reviewTotal.toLocaleString()}</b>건 · 해결 <span class="mask-num">${s.review_resolved.toLocaleString()}</span>건`
+      : "모든 인물 검수 완료";
+    const drCount = s.detection_unreviewed || 0, drAll = s.detection_total || 0;       // 탐지 검수
+    const dPct = drAll ? Math.floor((drAll - drCount) / drAll * 100) : 100;
+    document.getElementById("detectionReviewCount").innerHTML = `${dPct}<small>% 처리</small>`;
+    document.getElementById("detectionBar").style.width = dPct + "%";
+    document.getElementById("detectionReviewSub").innerHTML = drCount > 0
+      ? `남은 토큰 <b class="mask-num">${drCount.toLocaleString()}</b>개` : "모든 토큰 검수 완료";
+    loadActivity();                                                                    // 아래 사용 현황 그래프
     document.getElementById("feedbackGoodCount").innerHTML = `${(s.feedback_good || 0).toLocaleString()}<small>건</small>`;
     document.getElementById("feedbackBadCount").innerHTML = `${(s.feedback_bad || 0).toLocaleString()}<small>건</small>`;
     document.getElementById("feedbackGoodSub").textContent = "도움 됨";
@@ -1930,9 +2130,9 @@ async function loadStats(){
     document.getElementById("totalDocs").innerHTML = `?<small>건</small>`;
     document.getElementById("todayDocs").innerHTML = `?<small>건</small>`;
     document.getElementById("failDocs").innerHTML = `?<small>건</small>`;
-    document.getElementById("reviewCount").innerHTML = `?<small>건</small>`;
+    document.getElementById("reviewCount").innerHTML = `?<small>%</small>`;
     document.getElementById("reviewSub").textContent = "서버 연결 실패";
-    document.getElementById("detectionReviewCount").innerHTML = `?<small>건</small>`;
+    document.getElementById("detectionReviewCount").innerHTML = `?<small>%</small>`;
     document.getElementById("detectionReviewSub").textContent = "서버 연결 실패";
   }
 }
@@ -2597,6 +2797,7 @@ async function searchTokens(page){
   const params = new URLSearchParams({page, size: 20});
   if(q) params.set("q", q);
   if(label) params.set("label", label);
+  params.set("sort", document.getElementById("tokenSort").value);                   // 정렬 방식
   try {
     const res = await fetch("/api/admin/tokens?" + params);
     if(!res.ok) throw new Error(res.status);
@@ -2629,6 +2830,7 @@ async function searchTokens(page){
 function resetTokenFilter(){
   document.getElementById("tokenSearchInput").value = "";
   document.getElementById("tokenLabelFilter").value = "";
+  document.getElementById("tokenSort").value = "recent";
   searchTokens(1);
 }
 
@@ -2651,6 +2853,7 @@ async function searchPersons(page){
   const params = new URLSearchParams({page, size: 20});
   if(q) params.set("q", q);
   if(status) params.set("status", status);
+  params.set("sort", document.getElementById("personSort").value);                  // 정렬 방식
   try {
     const res = await fetch("/api/admin/persons?" + params);
     if(!res.ok) throw new Error(res.status);
@@ -2691,6 +2894,7 @@ async function searchPersons(page){
 function resetPersonFilter(){
   document.getElementById("personSearchInput").value = "";
   document.getElementById("personStatusFilter").value = "";
+  document.getElementById("personSort").value = "recent";
   searchPersons(1);
 }
 
@@ -3264,6 +3468,7 @@ async function submitDrVerdict(token, verdict){
   } catch(e){ alert("판정 저장 실패: " + e.message); }
 }
 
+applyNums();
 loadStats();
 loadDocs(1);
 </script>
