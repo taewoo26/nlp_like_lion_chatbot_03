@@ -157,6 +157,7 @@ button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
 </main>
 
 <script>
+try { sessionStorage.removeItem("dojang_chat"); } catch(e){}   // 로그인 화면에 오면 이 탭의 지난 대화 기록을 지운다 (다시 로그인해도 예전 질문이 안 뜨게)
 const $ = s => document.querySelector(s);
 const form = $("#form"), userId = $("#userId"), password = $("#password"), statusEl = $("#status"), submitBtn = $("#submit"), rememberMe = $("#rememberMe");
 

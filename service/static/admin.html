@@ -1236,6 +1236,7 @@ document.getElementById("logoutCancel").addEventListener("click", closeLogoutMod
 logoutModal.addEventListener("click", e => { if(e.target === logoutModal) closeLogoutModal(); });   // 바깥 클릭으로 닫기
 document.getElementById("logoutConfirm").addEventListener("click", async () => {
   document.getElementById("logoutConfirm").disabled = true;                    // 두 번 눌림 방지
+  try { sessionStorage.removeItem("dojang_chat"); } catch(e){}                   // 챗봇 화면의 이 탭 대화 기록도 같이 지움
   try { await fetch("/api/logout", {method:"POST"}); } catch(e){}
   window.location.href = "/login";
 });
