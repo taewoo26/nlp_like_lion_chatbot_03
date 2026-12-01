@@ -1342,6 +1342,7 @@ async function loadUploadHistory(page){
     } else {
       data.items.forEach(r => {
         const st = r.status === "done" ? '<span class="badge badge-ok">완료</span>'
+                 : r.status === "failed" && r.recovered ? '<span class="badge badge-wait" title="이 업로드의 문서들은 나중에 다시 올려서 모두 적재됐어요">실패 → 재적재됨</span>'
                  : r.status === "failed" ? '<span class="badge badge-fail">실패</span>'
                  : '<span class="badge badge-wait">처리중</span>';
         const ids = r.doc_ids.length <= 3
@@ -2110,7 +2111,10 @@ async function loadStats(){
 
     document.getElementById("totalDocs").innerHTML = `${s.total_docs.toLocaleString()}<small>건</small>`;
     document.getElementById("todayDocs").innerHTML = `${s.today_docs.toLocaleString()}<small>건</small>`;
-    document.getElementById("failDocs").innerHTML = `${s.fail_docs.toLocaleString()}<small>건</small>`;
+    document.getElementById("failDocs").innerHTML = `${s.fail_docs.toLocaleString()}<small>건</small>`;   // 아직 적재 안 된 실패 문서만
+    const failLink = document.querySelector("#failDocs + .link");
+    if(failLink) failLink.textContent = s.fail_docs ? "실패 사유 확인 →"
+      : (s.fail_docs_all ? `실패 기록 ${s.fail_docs_all}건은 모두 다시 적재됨 →` : "실패 없음 →");
 
     const reviewTotal = s.review_pending + s.review_unresolved;                        // 남은 인물 검수
     const reviewAll = reviewTotal + s.review_resolved;

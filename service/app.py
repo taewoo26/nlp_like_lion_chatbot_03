@@ -579,8 +579,14 @@ def admin_stats(user: dict = Depends(admin_required)):
         stats["review_resolved"] = review.get("resolved", 0)
         stats["review_unresolved"] = review.get("unresolved", 0)
     with db.rag_conn() as conn, conn.cursor() as cur:
-        cur.execute("SELECT COALESCE(SUM(doc_count), 0) FROM audit.upload_log WHERE status = 'failed'")   # 업로드 실패 작업의 문서 수 (4-2)
+        # 업로드에 실패했고 그 뒤에도 아직 적재되지 않은 문서 수 (4-2).
+        # 다시 올려서 적재에 성공한 문서는 빼고 센다. 실패 기록 자체는 감사 로그라 지우지 않는다.
+        cur.execute("""SELECT COUNT(DISTINCT d) FROM audit.upload_log u, unnest(u.doc_ids) AS d
+                        WHERE u.status = 'failed'
+                          AND NOT EXISTS (SELECT 1 FROM rag.chunks c WHERE c.doc_id = d)""")
         stats["fail_docs"] = int(cur.fetchone()[0])
+        cur.execute("SELECT COALESCE(SUM(doc_count), 0) FROM audit.upload_log WHERE status = 'failed'")
+        stats["fail_docs_all"] = int(cur.fetchone()[0])                                   # 실패 기록 전체 (참고용)
         cur.execute("""
             WITH doc_tokens AS (
                 SELECT doc_id, COUNT(DISTINCT tok) AS total
@@ -1774,8 +1780,12 @@ def admin_upload_history(
         cur.execute("SELECT COUNT(*) FROM audit.upload_log")
         total = cur.fetchone()[0]
         cur.execute("""
-            SELECT user_id, job_id, doc_ids, doc_count, data_file,
-                   status, created_at, finished_at, error_summary
+            SELECT user_id, job_id, doc_ids, doc_count, data_file, status,
+                   to_char(created_at AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD HH24:MI:SS'),        -- 한국 시각으로
+                   to_char(finished_at AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD HH24:MI:SS'),
+                   error_summary,
+                   (status = 'failed' AND NOT EXISTS (SELECT 1 FROM unnest(doc_ids) d
+                                                       WHERE NOT EXISTS (SELECT 1 FROM rag.chunks c WHERE c.doc_id = d)))
             FROM audit.upload_log
             ORDER BY created_at DESC
             LIMIT %s OFFSET %s
@@ -1783,8 +1793,9 @@ def admin_upload_history(
         items = [{
             "user_id": r[0], "job_id": r[1], "doc_ids": r[2] or [],
             "doc_count": r[3], "data_file": r[4], "status": r[5],
-            "created_at": str(r[6]), "finished_at": str(r[7]) if r[7] else None,
+            "created_at": r[6], "finished_at": r[7],
             "error_summary": r[8],
+            "recovered": bool(r[9]),                     # 실패했지만 그 문서들이 나중에 모두 적재됨
         } for r in cur.fetchall()]
     return {"items": items, "total": total, "page": page, "size": size}
 
