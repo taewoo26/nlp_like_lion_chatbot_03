@@ -2212,7 +2212,7 @@ async function deskAttach(){
   if(note) body.note = note;                                                      // 메모는 쓴 경우에만 보낸다
   const res = await fetch("/api/admin/person-desk/attach", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)});
   const data = await res.json().catch(() => ({}));
-  if(!res.ok){ showAdminToast(deskErr(data, "붙이지 못했어요.")); return; }
+  if(!res.ok){ showAdminToast(deskErr(data, `붙이지 못했어요 (서버 오류 ${res.status}). 서버 터미널의 오류 메시지를 확인해 주세요.`)); return; }
   showAdminToast(`붙였어요. 행 ${data.touched}개를 한 사람으로 이었어요.`);
   await loadDeskNames();
   await openDeskName(_deskData.token);

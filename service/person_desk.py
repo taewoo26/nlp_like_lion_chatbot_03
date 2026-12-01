@@ -334,17 +334,29 @@ def make_router(admin_required):
                 digits = "".join(ch for ch in str((vcur.fetchone() or [""])[0]) if ch.isdigit())
                 if len(digits) >= 4:
                     extra.append(clarify.phone_tail_token(digits[-4:]))
-            rcur.execute("UPDATE rag.look_up SET reg_id = %s WHERE person_id = ANY(%s)", (reg_id, touched))
-            if plan["attach_pids"]:
-                rcur.execute("""UPDATE rag.look_up SET clues = ARRAY(SELECT DISTINCT unnest(clues || %s::text[]))
-                                 WHERE person_id = ANY(%s)""", (extra, plan["attach_pids"]))
-            rcur.execute("""INSERT INTO audit.person_merge_log (reviewer, target_reg_id, target_person_id, source_person_ids, note)
-                            VALUES (%s, %s, %s, %s, %s)""",
-                         (user["user_id"], reg_id, target_rows[0]["person_id"], touched,
-                          f"인물 정리: 식별자 붙이기 {plan['label']} {body.identifier} ({body.origin_doc})"
-                          + (f" - {body.note}" if body.note else "")))
-            vconn.commit()                                # vault 먼저 확정 (look_up 이 reg_id 를 참조)
-            rconn.commit()
+            vconn.commit()                                # vault 먼저 확정: look_up.reg_id 가 새 reg_id 를 참조하므로
+                                                          # (확정 전이면 rag 연결에서 보이지 않아 외래키 오류가 난다)
+            try:
+                rcur.execute("UPDATE rag.look_up SET reg_id = %s WHERE person_id = ANY(%s)", (reg_id, touched))
+                if plan["attach_pids"]:
+                    rcur.execute("""UPDATE rag.look_up SET clues = ARRAY(SELECT DISTINCT unnest(clues || %s::text[]))
+                                     WHERE person_id = ANY(%s)""", (extra, plan["attach_pids"]))
+                rcur.execute("""INSERT INTO audit.person_merge_log (reviewer, target_reg_id, target_person_id, source_person_ids, note)
+                                VALUES (%s, %s, %s, %s, %s)""",
+                             (user["user_id"], reg_id, target_rows[0]["person_id"], touched,
+                              f"인물 정리: 식별자 붙이기 {plan['label']} {body.identifier} ({body.origin_doc})"
+                              + (f" - {body.note}" if body.note else "")))
+                rconn.commit()
+            except Exception as exc:                      # 검색 쪽 쓰기가 실패하면 vault 를 방금 전 상태로 되돌린다
+                rconn.rollback()
+                for pid, v in snapshot["vault"].items():
+                    vcur.execute("""UPDATE vault.person_info SET reg_id = %s, resolution_status = %s, info_label = %s,
+                                           evidence = %s::jsonb WHERE person_id = %s""",
+                                 (v["reg_id"], v["status"], v["info_label"], json.dumps(v["evidence"], ensure_ascii=False), pid))
+                if snapshot["new_reg"]:
+                    vcur.execute("DELETE FROM vault.person_registry WHERE reg_id = %s", (snapshot["new_reg"],))
+                vconn.commit()
+                raise HTTPException(status_code=500, detail=f"검색 색인 갱신 실패로 되돌렸어요: {type(exc).__name__}: {str(exc)[:160]}")
         _UNDO[user["user_id"]] = snapshot
         return {"ok": True, "reg_id": reg_id, "summary": plan["summary"], "touched": len(touched)}
 
