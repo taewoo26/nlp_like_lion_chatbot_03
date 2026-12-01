@@ -2125,7 +2125,10 @@ function renderDesk(){
       <div class="row"><b>판정</b>${esc((c.rules||[]).join(", ") || "-")} ${c.reg_id ? "· 확정 연결" : "· 연결 없음"}</div>
     </div>`;
   }).join("");
-  const opts = D.cards.map(c => `<option value="${c.key}">${c.letter}. ${esc(deskCand(c.key, false))}</option>`).join("");
+  const opts = D.cards.map(c => `<option value="${esc(D.token)}|${esc(c.key)}">${c.letter}. ${esc(deskCand(c.key, false))}</option>`).join("");
+  const otherOpts = d => d.people.length                                         // 같은 문서에 나온 다른 이름의 사람
+    ? `<optgroup label="이 문서의 다른 사람">${d.people.map(p =>
+        `<option value="${esc(p.name_token)}|${esc(p.key)}">${esc(p.name)} · ${esc(DESK_ROLE[p.role]||p.role)} · ${esc(d.doc_id)}</option>`).join("")}</optgroup>` : "";
   const docs = D.docs.map(d => {
     const rows = d.rows.map(r => {
       const c = D.cards.find(x => x.letter === r.letter);
@@ -2136,11 +2139,13 @@ function renderDesk(){
                : i.other_owners.length ? `<span class="own other">${esc(i.other_owners.join("·"))} 것</span>`
                : `<span class="own none">주인 없음</span>`;
       return `<span class="desk-chip"><span class="lab">${esc(DESK_LABEL[i.label]||i.label)}</span>${deskVal(i.token)} ${own}
-        <select onchange="deskPreview('${esc(d.doc_id)}','${esc(i.token)}',this.value)"><option value="">이 식별자는 → 누구 것?</option>${opts}</select></span>`;   // 목록에 이름·역할·전화 끝자리·문서가 같이 보인다
+        ${deskLine(d, i.token)}
+        <select onchange="deskPreview('${esc(d.doc_id)}','${esc(i.token)}',this)"><option value="">이 식별자는 → 누구 것?</option><optgroup label="${esc(D.name)}">${opts}</optgroup>${otherOpts(d)}</select></span>`;   // 목록에 이름·역할·전화 끝자리·문서가 같이 보인다
     }).join("") || '<span style="color:var(--ink2);font-size:12.5px">이름 말고 다른 식별자가 없어요</span>';
     return `<div class="desk-doc" id="deskdoc-${d.doc_id}">
       <div class="hd"><span class="no">${d.no}</span><b>${esc(d.doc_id)}</b><span>${esc(d.doc_type)}</span>
-        <span style="margin-left:auto;display:flex;gap:4px;align-items:center;flex-wrap:wrap">이 문서에 나온 사람: ${rows}</span></div>
+        <span style="margin-left:auto;display:flex;gap:4px;align-items:center;flex-wrap:wrap">이 문서에 나온 사람: ${rows}${d.people.map(p =>
+          `<span class="desk-chip" style="margin:0 0 0 6px">${esc(p.name)} ${esc(DESK_ROLE[p.role]||p.role)}</span>`).join("")}</span></div>
       <div class="idents">${idents}</div>
       <div class="txt">${deskText(d)}</div></div>`;
   }).join("");
@@ -2151,29 +2156,39 @@ function renderDesk(){
   if(_deskPick) renderDeskBar();
 }
 
-async function deskPreview(docId, ident, target){
+function deskLine(d, tok){                                                     // 식별자가 나온 줄에 함께 있는 이름 (판단 도움)
+  const line = (d.text.split("\n").find(l => l.includes(tok)) || "");
+  const names = [...line.matchAll(/<PERSON_[0-9a-f]+>/g)].map(m => _deskRaw[m[0]] || "이름");
+  return `<span class="own" style="background:#eef3f3">같은 줄: ${names.length ? esc([...new Set(names)].join(", ")) : "이름 없음"}</span>`;
+}
+
+async function deskPreview(docId, ident, sel){
+  const target = sel.value;
   if(!target){ _deskPick = null; document.getElementById("deskBar").innerHTML = ""; return; }
-  const body = {name_token: _deskData.token, identifier: ident, target_key: target, origin_doc: docId};
+  const [nameToken, key] = target.split("|");
+  const label = sel.options[sel.selectedIndex].text.replace(/^[A-Z]\. /, "");   // 선택 상자에 보인 이름표 그대로
+  const body = {name_token: nameToken, identifier: ident, target_key: key, origin_doc: docId};
   const res = await fetch("/api/admin/person-desk/attach-preview", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)});
   const data = await res.json().catch(() => ({}));
   if(!res.ok){ showAdminToast(data.detail || "미리보기를 만들지 못했어요."); return; }
-  _deskPick = {body, data};
+  _deskPick = {body, data, label, own: nameToken === _deskData.token};
   renderDeskBar();
 }
 
 function renderDeskBar(){
-  const {body, data} = _deskPick;
-  const card = _deskData.cards.find(c => c.key === body.target_key);
-  const no = Object.fromEntries(_deskData.docs.map(d => [d.doc_id, d.no]));
-  const word = {already:"이미 " + deskCand(card.key, true), new:"새로 이어짐", conflict:"충돌", ambiguous:"판단 불가", other_owner:"다른 인물 것", unchanged:"변화 없음"};
+  const {body, data, label, own} = _deskPick;
+  const card = own ? _deskData.cards.find(c => c.key === body.target_key) : null;   // 다른 이름의 사람이면 카드 없음
+  const who = card ? deskDot(card.key) : `<b>${esc(label)}</b>`;
+  const no = own ? Object.fromEntries(_deskData.docs.map(d => [d.doc_id, d.no])) : {};   // 다른 이름이면 문서 번호 대신 ID
+  const word = {already:"이미 이 사람", new:"새로 이어짐", conflict:"충돌", ambiguous:"판단 불가", other_owner:"다른 인물 것", unchanged:"변화 없음"};
   const boxes = data.docs.map(s => `<span class="desk-box ${s.state}" title="${esc(s.doc_id)} · ${word[s.state]}${s.why ? ' · '+esc(s.why) : ''}"
-      onclick="document.getElementById('deskdoc-${s.doc_id}').scrollIntoView({behavior:'smooth',block:'center'})">${no[s.doc_id]||'?'}</span>`).join("");
-  const whys = data.docs.filter(s => s.why).map(s => `<div class="why">${no[s.doc_id]}번 ${esc(s.doc_id)}: ${esc(s.why)}</div>`).join("");
+      onclick="document.getElementById('deskdoc-${s.doc_id}')?.scrollIntoView({behavior:'smooth',block:'center'})">${no[s.doc_id]||esc(s.doc_id)}</span>`).join("");
+  const whys = data.docs.filter(s => s.why).map(s => `<div class="why">${no[s.doc_id] ? no[s.doc_id] + "번 " : ""}${esc(s.doc_id)}: ${esc(s.why)}</div>`).join("");
   document.querySelectorAll(".desk-doc").forEach(el => el.classList.remove("hl"));
   data.docs.filter(s => s.state === "new").forEach(s => document.getElementById("deskdoc-" + s.doc_id)?.classList.add("hl"));
   document.getElementById("deskBar").innerHTML = `<div class="desk-bar">
     <b>${esc(DESK_LABEL[data.label]||data.label)} ${deskVal(body.identifier)}</b> 을(를)
-    ${deskDot(card.key)} 것으로 붙이면
+    ${who} 것으로 붙이면
     → 이 사람의 문서 <b>${data.summary.target_after}</b>/${data.summary.total}건 (새로 이어짐 <b>${data.summary.new}</b>, 막힘 ${data.summary.blocked})
     <div class="boxes">${boxes}</div>${whys}
     <div style="display:flex;gap:8px;justify-content:flex-end;align-items:center;margin-top:6px">

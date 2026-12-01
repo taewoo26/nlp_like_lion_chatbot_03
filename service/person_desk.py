@@ -213,7 +213,10 @@ def make_router(admin_required):
             name = (vcur.fetchone() or [token])[0]
             all_docs = sorted({d for r in rows for d in r["doc_ids"]})
             owners = _owners_in_docs(vcur, all_docs)
-            owner_names = {t for o in owners.values() for lst in o.values() for _, t in lst}
+            vcur.execute("""SELECT person_id, reg_id, token, role, doc_id FROM vault.person_info
+                             WHERE doc_id && %s AND token <> %s""", (all_docs, token))   # 같은 문서에 나온 다른 이름의 사람들
+            others = vcur.fetchall()
+            owner_names = {t for o in owners.values() for lst in o.values() for _, t in lst} | {o[2] for o in others}
             vcur.execute("SELECT token, normalized FROM vault.token_map WHERE token = ANY(%s)", (list(owner_names),))
             names = dict(vcur.fetchall())
         with db.rag_conn() as rconn, rconn.cursor() as rcur:
@@ -261,7 +264,10 @@ def make_router(admin_required):
                 same = sorted({letters[_key(r)] for r in in_doc if t in r["info_label"]})
                 other = sorted({names.get(nt, "다른 인물") for _, nt in own if nt != token})
                 idents.append({"token": t, "label": lab, "owner_letters": same, "other_owners": other})
-            out_docs.append({"no": i, "doc_id": doc_id, "doc_type": d["doc_type"], "text": d["text"],
+            people = [{"name_token": tok, "name": names.get(tok, "이름 미상"), "key": reg or pid,
+                       "role": role or "unknown"}
+                      for pid, reg, tok, role, ds in others if doc_id in ds]   # 이 문서의 다른 사람 (식별자 주인 후보)
+            out_docs.append({"no": i, "doc_id": doc_id, "doc_type": d["doc_type"], "text": d["text"], "people": people,
                              "person_tokens": sorted(t for t in d["tokens"] if _label(t) == "PERSON"),
                              "rows": [{"person_id": r["person_id"], "letter": letters[_key(r)], "role": r["role"] or "unknown",
                                        "evidence": _evidence_brief(r["evidence"])} for r in in_doc],
