@@ -561,7 +561,8 @@ def admin_stats(user: dict = Depends(admin_required)):
     with db.admin_conn() as conn, conn.cursor() as cur:
         cur.execute("SELECT COUNT(DISTINCT doc_id) FROM rag.chunks")
         stats["total_docs"] = cur.fetchone()[0]
-        cur.execute("SELECT COUNT(DISTINCT doc_id) FROM rag.chunks WHERE created_at::date = CURRENT_DATE")
+        cur.execute("""SELECT COUNT(DISTINCT doc_id) FROM rag.chunks
+                        WHERE (created_at AT TIME ZONE 'Asia/Seoul')::date = (now() AT TIME ZONE 'Asia/Seoul')::date""")   # 한국 날짜 기준 오늘
         stats["today_docs"] = cur.fetchone()[0]
         cur.execute("SELECT COUNT(*) FROM rag.chunks")
         stats["total_chunks"] = cur.fetchone()[0]
@@ -599,6 +600,9 @@ def admin_stats(user: dict = Depends(admin_required)):
     return stats
 
 
+_KST = "Asia/Seoul"                                             # 대시보드 날짜·시각 기준
+
+
 @app.get("/api/admin/dashboard-activity")
 def admin_dashboard_activity(days: int = Query(14, ge=7, le=60), user: dict = Depends(admin_required)):
     """대시보드 그래프용: 지금 접속 중, 오늘 사용량, 최근 N일 질의 수·적재 수, 문서 종류별 건수.
@@ -608,28 +612,34 @@ def admin_dashboard_activity(days: int = Query(14, ge=7, le=60), user: dict = De
     online = [lv for t, lv in _LAST_SEEN.values() if now - t <= _ONLINE_SECONDS]   # 최근 5분 안에 요청한 사용자
     out = {"online": len(online), "online_by_level": {f"Lv{lv}": online.count(lv) for lv in sorted(set(online), key=str)},
            "online_window_min": _ONLINE_SECONDS // 60}
+    # DB 는 UTC 로 돌기 때문에 날짜·시각을 모두 한국 시간으로 바꿔서 센다 (CURRENT_DATE 를 쓰면 오전 9시에 날짜가 바뀐다)
+    kst_day = f"(created_at AT TIME ZONE '{_KST}')::date"
+    today = f"(now() AT TIME ZONE '{_KST}')::date"
     with db.rag_conn() as conn, conn.cursor() as cur:
-        cur.execute("""SELECT d::date, COALESCE(c.n, 0)
-                         FROM generate_series(CURRENT_DATE - (%s - 1), CURRENT_DATE, interval '1 day') AS d
-                         LEFT JOIN (SELECT created_at::date AS day, COUNT(*) AS n FROM audit.query_log
-                                     WHERE created_at >= CURRENT_DATE - (%s - 1) GROUP BY 1) c ON c.day = d::date
-                        ORDER BY 1""", (days, days))
-        out["queries_by_day"] = [{"day": str(d), "count": int(n)} for d, n in cur.fetchall()]   # 하루 질의 수
-        cur.execute("""SELECT EXTRACT(HOUR FROM created_at)::int, COUNT(*) FROM audit.query_log
-                        WHERE created_at >= CURRENT_DATE GROUP BY 1""")
+        cur.execute(f"""SELECT d::date, COALESCE(c.n, 0)
+                          FROM generate_series({today} - (%s - 1), {today}, interval '1 day') AS d
+                          LEFT JOIN (SELECT {kst_day} AS day, COUNT(*) AS n FROM audit.query_log
+                                      WHERE {kst_day} >= {today} - (%s - 1) GROUP BY 1) c ON c.day = d::date
+                         ORDER BY 1""", (days, days))
+        out["queries_by_day"] = [{"day": str(d), "count": int(n)} for d, n in cur.fetchall()]   # 하루 질의 수 (한국 날짜)
+        cur.execute(f"""SELECT EXTRACT(HOUR FROM created_at AT TIME ZONE '{_KST}')::int, COUNT(*) FROM audit.query_log
+                         WHERE {kst_day} = {today} GROUP BY 1""")
         by_hour = dict(cur.fetchall())
-        out["queries_today_by_hour"] = [{"hour": h, "count": int(by_hour.get(h, 0))} for h in range(24)]   # 오늘 시간대별
-        cur.execute("""SELECT COUNT(*), COUNT(DISTINCT user_id) FROM audit.query_log WHERE created_at >= CURRENT_DATE""")
+        out["queries_today_by_hour"] = [{"hour": h, "count": int(by_hour.get(h, 0))} for h in range(24)]   # 오늘 시간대별 (한국 시각)
+        cur.execute(f"SELECT EXTRACT(HOUR FROM now() AT TIME ZONE '{_KST}')::int")
+        out["now_hour"] = int(cur.fetchone()[0])                                                # 지금 몇 시인지 (한국)
+        cur.execute(f"""SELECT COUNT(*), COUNT(DISTINCT user_id) FROM audit.query_log WHERE {kst_day} = {today}""")
         out["queries_today"], out["users_today"] = (int(x) for x in cur.fetchone())
-        cur.execute("SELECT COUNT(*) FROM audit.restore_log WHERE created_at >= CURRENT_DATE")
+        cur.execute(f"SELECT COUNT(*) FROM audit.restore_log WHERE {kst_day} = {today}")
         out["restores_today"] = int(cur.fetchone()[0])                                          # 오늘 원문 복원 수
     with db.admin_conn() as conn, conn.cursor() as cur:
-        cur.execute("""SELECT d::date, COALESCE(c.n, 0)
-                         FROM generate_series(CURRENT_DATE - (%s - 1), CURRENT_DATE, interval '1 day') AS d
-                         LEFT JOIN (SELECT first_day, COUNT(*) AS n
-                                      FROM (SELECT doc_id, MIN(created_at)::date AS first_day FROM rag.chunks GROUP BY doc_id) x
-                                     GROUP BY first_day) c ON c.first_day = d::date
-                        ORDER BY 1""", (days,))
+        cur.execute(f"""SELECT d::date, COALESCE(c.n, 0)
+                          FROM generate_series({today} - (%s - 1), {today}, interval '1 day') AS d
+                          LEFT JOIN (SELECT first_day, COUNT(*) AS n
+                                       FROM (SELECT doc_id, (MIN(created_at) AT TIME ZONE '{_KST}')::date AS first_day
+                                               FROM rag.chunks GROUP BY doc_id) x
+                                      GROUP BY first_day) c ON c.first_day = d::date
+                         ORDER BY 1""", (days,))
         out["docs_by_day"] = [{"day": str(d), "count": int(n)} for d, n in cur.fetchall()]      # 하루 적재 문서 수
         cur.execute("""SELECT COALESCE(doc_type, '미지정'), COUNT(DISTINCT doc_id) FROM rag.chunks
                         GROUP BY 1 ORDER BY 2 DESC, 1""")

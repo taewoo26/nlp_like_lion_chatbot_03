@@ -2028,8 +2028,9 @@ async function loadActivity(){
     document.getElementById("kpiRestores").innerHTML = `${a.restores_today.toLocaleString()}<small>건</small>`;
     const md = d => d.slice(5).replace("-", "/");                                     // '12/01'
     barChart("chartQueries", a.queries_by_day.map(x => ({label: md(x.day), value: x.count, tip: `${x.day} · 질의 ${x.count}건`})), {labelEvery: 2, lastStrong: true});
-    const nowH = new Date().getHours();
-    barChart("chartHours", a.queries_today_by_hour.map(x => ({label: String(x.hour), value: x.count, tip: `${x.hour}시 · 질의 ${x.count}건`, dim: x.hour > nowH})), {labelEvery: 3});
+    const nowH = a.now_hour ?? new Date().getHours();                               // 서버가 알려 준 한국 시각
+    barChart("chartHours", a.queries_today_by_hour.map(x => ({label: String(x.hour), value: x.count, tip: `${x.hour}시 · 질의 ${x.count}건`,
+                                                                dim: x.hour > nowH, strong: x.hour === nowH})), {labelEvery: 3});   // 지금 시각 막대는 숫자 표시
     barChart("chartDocsDay", a.docs_by_day.map(x => ({label: md(x.day), value: x.count, tip: `${x.day} · 문서 ${x.count}건`})), {labelEvery: 2, lastStrong: true});
     hbarChart("chartDocsType", a.docs_by_type.map(x => ({label: x.doc_type, value: x.count, tip: `${x.doc_type} · 문서 ${x.count}건`})));
     const t = new Date();
@@ -2067,11 +2068,13 @@ function barChart(id, data, opt = {}){                                          
     g += `<line class="gl" x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}"/><text class="ax" x="${L - 6}" y="${yy + 3.5}" text-anchor="end">${Math.round(v).toLocaleString()}</text>`;
   }
   data.forEach((d, i) => {
-    const x = L + step * i + (step - bw) / 2, top = y(d.value), base = y(0), h = base - top;
+    const x = L + step * i + (step - bw) / 2, base = y(0);
+    let top = y(d.value), h = base - top;
+    if(d.value > 0 && h < 3){ top = base - 3; h = 3; }                             // 1건이어도 보이게 최소 3px
     const r = Math.min(4, h);                                                     // 위쪽만 둥글게 (기준선 쪽은 각지게)
     const path = h > 0 ? `M${x},${base}V${top + r}Q${x},${top} ${x + r},${top}H${x + bw - r}Q${x + bw},${top} ${x + bw},${top + r}V${base}Z` : "";
     const cls = d.dim ? "bar dim" : "bar";
-    const strong = opt.lastStrong && i === data.length - 1 && d.value ? `<text class="lbl" x="${x + bw / 2}" y="${top - 4}" text-anchor="middle">${d.value}</text>` : "";
+    const strong = ((opt.lastStrong && i === data.length - 1) || d.strong) && d.value ? `<text class="lbl" x="${x + bw / 2}" y="${top - 4}" text-anchor="middle">${d.value}</text>` : "";
     g += `<g class="b" onmousemove="chartTip(event,'${esc(d.tip)}')" onmouseleave="chartTip(event,null)">
             <rect class="hit" x="${L + step * i}" y="${T}" width="${step}" height="${H - T - B}"/>${path ? `<path class="${cls}" d="${path}"/>` : ""}${strong}</g>`;
     if(i % (opt.labelEvery || 1) === 0 || i === data.length - 1)
@@ -2593,6 +2596,9 @@ function renderDesk(){
     }).join("");
     let docPending = 0;                                                           // 이 문서에서 판단할 식별자 수
     const idents = d.identifiers.map(i => {
+      if(i.clue === false)                                                        // 주소 등: 사람 단서가 아니라 참고로만 보여 줌
+        return `<div class="desk-irow"><span class="lab">${esc(DESK_LABEL[i.label]||i.label)}</span><span class="val">${deskVal(i.token)}</span>
+          <span class="pill" title="주소는 가족·동료가 같이 쓸 수 있어 사람을 구분하는 단서로 쓰지 않아요">참고용 · 단서 아님</span></div>`;
       const ok = deskSettled(d, i);                                               // 주인이 있고 같은 줄 이름과 맞으면 정리된 것
       if(!ok) docPending++;
       const own = i.owner_letters.length ? `<span class="pill">주인 ${i.owner_letters.map(l => deskDot(D.cards.find(x => x.letter === l).key)).join(", ")}</span>`
