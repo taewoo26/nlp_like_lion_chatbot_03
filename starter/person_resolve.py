@@ -307,7 +307,7 @@ class PersonResolver:
         if a["token"] in self._name_conflict:
             return
         own, da = self._own(a), self._dept_of(a)
-        seen = set()
+        picks = {}                                     # 이어 볼 후보: 사람 열쇠 → 대표 행
         for b in same:
             if b["person_id"] in own or self._blocked(a, b):
                 continue
@@ -317,9 +317,16 @@ class PersonResolver:
             if self._phones_differ(a, b):              # 두 행 모두 전화번호가 있는데 겹치는 번호가 없으면
                 continue                               # 이름만 같다는 이유(M7·M8)로는 잇지 않음 (같은 이름 고객 두 명 오병합 방지)
             key = self._pkey(b)
-            if key in seen or key == self._pkey(a):
-                continue
-            seen.add(key)
+            if key != self._pkey(a):
+                picks.setdefault(key, b)
+        if len(picks) > 1 and any(self.by_id[p]["resolution_status"] == "resolved" and self.by_id[p]["reg_id"]
+                                  and self.by_id[p]["person_id"] not in self.waiting
+                                  for b in picks.values() for p in [b["person_id"]]):
+            # 이름만 같은 이미 확정된 사람이 둘 이상이면, 이름만으로는 누구인지 모른다.
+            # 둘 다에 이으면 확정해 둔 서로 다른 사람이 새 문서 하나 때문에 합쳐지므로 잇지 않고 보류한다.
+            self._add_review(a, "M8", list(picks.values()), "같은 이름의 확정된 사람이 여럿이라 이름만으로 잇지 않음")
+            return
+        for key, b in picks.items():
             ga, gb = self._group_of(a), self._group_of(b)
             self._link(a, b, "mid", "M7" if ga and gb and ga == gb else "M8")
 

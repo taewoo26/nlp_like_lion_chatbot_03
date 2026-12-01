@@ -166,6 +166,31 @@ def _plan(cur_vault, cur_rag, name_token, ident, target_key, origin_doc):
                                             "blocked": len([s for s in doc_states if s["state"] in ("conflict", "ambiguous", "other_owner")])}}
 
 
+def _similar_names(items):
+    """이름이 다른 이름의 앞·뒤에 1~2글자만 붙거나 빠진 경우를 찾는다 (하늘↔진하늘, 임세온↔임세온건).
+    이런 이름은 같은 사람일 수 있어서 '한 번에 확정'에서 빼고 사람이 직접 보게 한다."""
+    by_name = {}
+    for i in items:
+        by_name.setdefault(i["name"], []).append(i["token"])
+    names = [n for n in by_name if n and len(n) >= 2]           # 한 글자 이름은 비교하지 않는다
+    out = {}
+    for a in names:
+        for b in names:
+            if a == b or not (1 <= len(b) - len(a) <= 2):       # b 가 a 보다 1~2글자 길 때만
+                continue
+            if b.startswith(a) or b.endswith(a):                # a 가 b 의 앞이나 뒤에 그대로 들어 있으면
+                for t in by_name[a]:
+                    out.setdefault(t, []).append(b)
+                for t in by_name[b]:
+                    out.setdefault(t, []).append(a)
+    return {t: sorted(set(v)) for t, v in out.items()}
+
+
+class _BulkConfirmBody(BaseModel):
+    name_tokens: list[str]                                # 한 번에 확정할 이름들 (후보 1명인 이름만)
+    note: str | None = None
+
+
 class _AttachBody(BaseModel):
     name_token: str
     identifier: str
@@ -209,6 +234,10 @@ def make_router(admin_required):
             items = [{"token": tok, "name": name or tok, "rows": rows, "candidates": cand,
                       "docs": docs, "open_rows": open_rows}
                      for tok, name, rows, cand, docs, open_rows in cur.fetchall()]
+        sims = _similar_names(items)                      # 성 없는 이름·끝 글자 붙은 이름 등 헷갈리기 쉬운 이름
+        for i in items:
+            i["similar"] = sims.get(i["token"], [])
+            i["bulk_ok"] = i["candidates"] == 1 and i["open_rows"] > 0 and not i["similar"]   # 한 번에 확정해도 되는 이름
         if view == "ambiguous":                           # 같은 이름이 여럿인데 아직 정하지 않은 후보가 남은 이름
             items = [i for i in items if i["candidates"] > 1 and i["open_rows"] > 0]
         elif view == "open":                              # 정하지 않은 후보가 남은 이름 전부 (후보 1명 포함)
@@ -309,7 +338,7 @@ def make_router(admin_required):
         return touched
 
     def _write(vconn, vcur, rconn, rcur, user, rows, touched, target_rows, manual, log_note,
-               attach_pids=(), identifier=None, extra=()):
+               attach_pids=(), identifier=None, extra=(), apart_pids=(), keep_undo=True):
         """같은 사람으로 묶어 저장한다 (붙이기·합치기·별개 확정이 함께 쓴다).
         순서: vault 확정 → look_up·감사 로그. look_up 이 실패하면 vault 를 되돌린다. 되돌리기용 이전 상태를 남긴다."""
         rcur.execute("SELECT chunk_id, person_id, reg_id, clues FROM rag.look_up WHERE person_id = ANY(%s)", (touched,))
@@ -331,6 +360,12 @@ def make_router(admin_required):
                 info.append(identifier)                   # 이 행의 단서에 식별자를 더한다
             ev = dict(r["evidence"] or {})
             ev["manual"] = manual                         # 관리자 결정 기록 (규칙 판정과 구분)
+            ev["method"] = "manual"                       # 자동 재판정에서 빠지는 표시 (person_resolve 가 읽음)
+            nsa = {k: v for k, v in (ev.get("not_same_as") or {}).items() if k not in touched}   # 같이 묶인 행끼리는 '다른 사람' 기록을 지운다
+            for other in apart_pids:                      # 같은 이름의 다른 후보 → 다른 사람으로 기록
+                if other not in touched:
+                    nsa.setdefault(other, "manual")       # 나중에 새 문서가 들어와도 규칙(N9)이 둘을 합치지 않게
+            ev["not_same_as"] = nsa
             vcur.execute("""UPDATE vault.person_info SET reg_id = %s, resolution_status = 'resolved',
                                    info_label = %s, evidence = %s::jsonb WHERE person_id = %s""",
                          (reg_id, info, json.dumps(ev, ensure_ascii=False), pid))
@@ -355,8 +390,9 @@ def make_router(admin_required):
                 vcur.execute("DELETE FROM vault.person_registry WHERE reg_id = %s", (snapshot["new_reg"],))
             vconn.commit()
             raise HTTPException(status_code=500, detail=f"검색 색인 갱신 실패로 되돌렸어요: {type(exc).__name__}: {str(exc)[:160]}")
-        _UNDO[user["user_id"]] = snapshot
-        return reg_id
+        if keep_undo:
+            _UNDO[user["user_id"]] = snapshot             # 마지막 작업 하나만 되돌릴 수 있게 보관
+        return reg_id, snapshot
 
     @router.post("/api/admin/person-desk/attach")
     def desk_attach(body: _AttachBody, user: dict = Depends(admin_required)):
@@ -377,7 +413,7 @@ def make_router(admin_required):
                     extra.append(clarify.phone_tail_token(digits[-4:]))
             manual = {"action": "attach", "by": user["user_id"], "at": now, "identifier": body.identifier,
                       "label": plan["label"], "origin_doc": body.origin_doc, "note": body.note}
-            reg_id = _write(vconn, vcur, rconn, rcur, user, rows, touched, target_rows, manual,
+            reg_id, _ = _write(vconn, vcur, rconn, rcur, user, rows, touched, target_rows, manual,
                             f"인물 정리: 식별자 붙이기 {plan['label']} {body.identifier} ({body.origin_doc})"
                             + (f" - {body.note}" if body.note else ""),
                             attach_pids=plan["attach_pids"], identifier=body.identifier, extra=extra)
@@ -405,8 +441,9 @@ def make_router(admin_required):
             target_rows = [r for r in sel if _key(r) == target_key]
             touched = _with_reg_members(vcur, rows, sorted(r["person_id"] for r in sel))
             manual = {"action": "merge", "by": user["user_id"], "at": now, "keys": list(body.keys), "note": body.note}
-            reg_id = _write(vconn, vcur, rconn, rcur, user, rows, touched, target_rows, manual,
-                            f"인물 정리: 후보 합치기 {len(body.keys)}명 - {body.note}")
+            apart = [r["person_id"] for r in name_rows if _key(r) not in body.keys]   # 합치지 않은 같은 이름 후보
+            reg_id, _ = _write(vconn, vcur, rconn, rcur, user, rows, touched, target_rows, manual,
+                               f"인물 정리: 후보 합치기 {len(body.keys)}명 - {body.note}", apart_pids=apart)
         return {"ok": True, "reg_id": reg_id, "touched": len(touched)}
 
     @router.post("/api/admin/person-desk/confirm")
@@ -422,15 +459,62 @@ def make_router(admin_required):
                 raise HTTPException(status_code=400, detail="이미 확정된 후보예요.")
             rows = {r["person_id"]: r for r in name_rows}
             manual = {"action": "confirm", "by": user["user_id"], "at": now, "note": body.note}
-            reg_id = _write(vconn, vcur, rconn, rcur, user, rows, [r["person_id"] for r in sel], sel, manual,
-                            "인물 정리: 별개 인물로 확정" + (f" - {body.note}" if body.note else ""))
+            apart = [r["person_id"] for r in name_rows if _key(r) != body.key]          # 같은 이름의 나머지 후보
+            reg_id, _ = _write(vconn, vcur, rconn, rcur, user, rows, [r["person_id"] for r in sel], sel, manual,
+                               "인물 정리: 별개 인물로 확정" + (f" - {body.note}" if body.note else ""),
+                               apart_pids=apart)
         return {"ok": True, "reg_id": reg_id}
+
+    @router.post("/api/admin/person-desk/confirm-bulk")
+    def desk_confirm_bulk(body: _BulkConfirmBody, user: dict = Depends(admin_required)):
+        """후보가 1명뿐인 이름 여러 개를 한 번에 '확정 인물'로 넣는다.
+        서버에서 다시 검사한다: 후보가 2명 이상이거나, 비슷한 이름이 있거나, 이미 확정된 이름은 건너뛴다."""
+        tokens = list(dict.fromkeys(body.name_tokens))    # 중복 제거 (순서 유지)
+        if not tokens:
+            raise HTTPException(status_code=400, detail="확정할 이름을 고르세요.")
+        if len(tokens) > 500:
+            raise HTTPException(status_code=400, detail="한 번에 500개까지만 확정할 수 있어요.")
+        now = datetime.now(timezone.utc).isoformat()
+        listed = {i["token"]: i for i in desk_names(view="all", user=user)["items"]}   # 화면과 같은 기준으로 다시 계산
+        done, skipped, snaps = [], [], []
+        with db.vault_conn() as vconn, vconn.cursor() as vcur, db.rag_conn() as rconn, rconn.cursor() as rcur:
+            for tok in tokens:
+                item = listed.get(tok)
+                if not item or not item["bulk_ok"]:       # 화면에서 바뀌었거나 조건이 안 맞으면 건너뜀
+                    why = ("이름 없음" if not item else "비슷한 이름 있음" if item["similar"]
+                           else "후보 2명 이상" if item["candidates"] > 1 else "이미 확정됨")
+                    skipped.append({"token": tok, "name": (item or {}).get("name", tok), "why": why})
+                    continue
+                name_rows = _load_name_rows(vcur, tok)
+                sel = [r for r in name_rows if not r["reg_id"]]   # 후보 1명 = 아직 확정 안 된 그 한 사람
+                rows = {r["person_id"]: r for r in name_rows}
+                manual = {"action": "confirm_bulk", "by": user["user_id"], "at": now, "note": body.note}
+                try:
+                    _, snap = _write(vconn, vcur, rconn, rcur, user, rows, [r["person_id"] for r in sel], sel, manual,
+                                     "인물 정리: 한 번에 확정" + (f" - {body.note}" if body.note else ""),
+                                     keep_undo=False)
+                except HTTPException as exc:              # 한 이름이 실패해도 나머지는 계속 (실패한 것은 이미 되돌려짐)
+                    skipped.append({"token": tok, "name": item["name"], "why": str(exc.detail)[:80]})
+                    continue
+                snaps.append(snap)
+                done.append(item["name"])
+        if snaps:
+            _UNDO[user["user_id"]] = {"batch": snaps}     # '되돌리기' 한 번으로 이번 일괄 확정 전체를 되돌린다
+        return {"ok": True, "done": len(done), "skipped": skipped}
 
     @router.post("/api/admin/person-desk/undo")
     def desk_undo(user: dict = Depends(admin_required)):
-        snap = _UNDO.pop(user["user_id"], None)
-        if not snap:
+        top = _UNDO.pop(user["user_id"], None)
+        if not top:
             raise HTTPException(status_code=400, detail="되돌릴 작업이 없습니다.")
+        snaps = list(reversed(top["batch"])) if "batch" in top else [top]   # 일괄 확정이면 나중 것부터 되돌린다
+        restored = 0
+        for snap in snaps:
+            restored += _restore(user, snap)
+        return {"ok": True, "restored": restored}
+
+    def _restore(user, snap):
+        """작업 하나를 작업 전 상태로 되돌린다."""
         with db.vault_conn() as vconn, vconn.cursor() as vcur, db.rag_conn() as rconn, rconn.cursor() as rcur:
             for chunk_id, pid, reg, clues in snap["look_up"]:
                 rcur.execute("UPDATE rag.look_up SET reg_id = NULL, clues = %s WHERE chunk_id = %s AND person_id = %s",
@@ -448,8 +532,8 @@ def make_router(admin_required):
             rcur.execute("""INSERT INTO audit.person_merge_log (reviewer, target_reg_id, target_person_id, source_person_ids, note)
                             VALUES (%s, %s, %s, %s, %s)""",
                          (user["user_id"], snap["new_reg"] or "reg_undo", next(iter(snap["vault"])), list(snap["vault"]),
-                          "인물 정리: 마지막 붙이기 되돌리기"))
+                          "인물 정리: 마지막 작업 되돌리기"))
             rconn.commit()
-        return {"ok": True, "restored": len(snap["vault"])}
+        return len(snap["vault"])
 
     return router
