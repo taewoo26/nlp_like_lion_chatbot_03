@@ -297,7 +297,7 @@ main{overflow-y:auto;padding:28px 32px 40px;position:relative}
 .desk-left{background:var(--wall);border:1px solid var(--line);border-radius:var(--radius);padding:12px;position:sticky;top:12px;max-height:calc(100vh - 40px);overflow:auto}
 .desk-left .filter-group{margin-bottom:10px}                                        /* 검수 탭과 같은 입력칸 모양 */
 .desk-left .filter-group input,.desk-left .filter-group select{width:100%;min-width:0;box-sizing:border-box}
-.desk-left .filter-group select{appearance:none;-webkit-appearance:none;padding-right:32px;cursor:pointer;
+#tokenTab-history .filter-group select,.desk-left .filter-group select{appearance:none;-webkit-appearance:none;padding-right:32px;cursor:pointer;
   background:#fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%23888' stroke-width='1.6'/%3E%3C/svg%3E") no-repeat right 12px center}
 .desk-left .filter-group input:focus,.desk-left .filter-group select:focus{outline:none;border-color:var(--cap)}
 .desk-bulk{display:flex;align-items:center;gap:8px;padding:8px 10px;margin:4px 0 6px;border:1px solid var(--line);border-radius:9px;font-size:13px;background:var(--bg2)}
@@ -308,6 +308,7 @@ main{overflow-y:auto;padding:28px 32px 40px;position:relative}
 .desk-name input[type=checkbox]{margin:0 2px 0 0;cursor:pointer}
 .desk-name .desk-nm{display:flex;align-items:center;gap:6px;min-width:0}
 .desk-sim{font-size:11px;color:#b45309;white-space:nowrap}
+.desk-name.on .desk-sim{color:#ffd9a8}                                              /* 선택된 줄(어두운 배경)에서도 보이게 */
 .desk-name{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 10px;border-radius:9px;cursor:pointer;font-size:14px}
 .desk-name:hover{background:var(--bg2)}
 .desk-name.on{background:var(--cap);color:#fff}
@@ -331,7 +332,29 @@ main{overflow-y:auto;padding:28px 32px 40px;position:relative}
 .desk-doc.hl{outline:3px solid var(--ok)}
 .desk-doc .hd{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:9px 14px;background:var(--bg2);font-size:13.5px}
 .desk-doc .hd .no{font-weight:800}
-.desk-doc .idents{padding:8px 14px;border-bottom:1px solid var(--line)}
+.desk-doc .idents{padding:8px 14px;border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:6px}
+/* 식별자 한 줄: [라벨][값][주인][같은 줄]  ……  [누구 것?][방금 붙임] — 칩 안에서 글자가 꺾이지 않게 */
+.desk-irow{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;border:1px solid var(--line);background:var(--bg);border-radius:10px;padding:7px 10px;font-size:13px}
+.desk-irow.todo{border-color:#e0b64a;background:#fffaf0}
+.desk-irow .lab{font-weight:700;color:var(--ink2);white-space:nowrap;min-width:52px}
+.desk-irow .val{flex:0 1 auto;min-width:0;overflow-wrap:anywhere}
+.desk-irow .pill{white-space:nowrap;font-size:11.5px;padding:2px 8px;border-radius:99px;background:var(--bg2);display:inline-flex;align-items:center;gap:4px}
+.desk-irow .pill.none{background:#fff3d6;color:#8a5a00}
+.desk-irow .pill.other{background:#fde8e5;color:#b03a2e}
+.desk-irow .pill.line{background:#eef3f3}
+.desk-irow .pill.ok{background:#e6f4ed;color:#2d7a50}
+.desk-irow .act{margin-left:auto;display:flex;align-items:center;gap:6px;flex:0 1 320px;min-width:200px;justify-content:flex-end}
+.desk-irow select{width:100%;font:inherit;font-size:12.5px;padding:5px 28px 5px 8px;border:1px solid var(--line);border-radius:8px;cursor:pointer;appearance:none;-webkit-appearance:none;
+  background:#fff url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%23888' stroke-width='1.6'/%3E%3C/svg%3E") no-repeat right 9px center}
+.desk-people{margin-left:auto;display:flex;gap:4px;align-items:center;flex-wrap:wrap;font-size:12.5px;color:var(--ink2)}
+.desk-people .pp{white-space:nowrap;border:1px solid var(--line);background:var(--bg);border-radius:99px;padding:2px 9px;color:var(--ink)}
+.pp-h{display:inline-flex;align-items:center;gap:4px;white-space:nowrap;border:1px solid var(--line);background:var(--bg);border-radius:99px;padding:2px 9px;margin:2px 4px 2px 0;cursor:pointer;font-size:13px}
+.pp-h:hover{border-color:var(--cap)}
+.pp-x{border:none;background:none;color:var(--ink2);cursor:pointer;font-size:11px;padding:0 0 0 2px}
+.pp-x:hover{color:#b03a2e}
+.desk-card .gone{font-size:12px;color:#b0a090;margin:4px 0 2px}
+.desk-card .state{font-size:12px;color:var(--ink2);margin-top:2px}
+.desk-card h4 .ttl{min-width:0}
 .desk-doc .txt{white-space:pre-wrap;font-size:13.5px;line-height:1.7;padding:10px 14px;max-height:220px;overflow:auto}
 .desk-doc .txt .me{background:#ffe45c;border-radius:3px;padding:0 2px;font-weight:700}
 .desk-doc .txt .id{border-bottom:2px solid var(--cap)}
@@ -579,6 +602,7 @@ main{overflow-y:auto;padding:28px 32px 40px;position:relative}
         <button class="log-tab" onclick="switchTokenTab('person',this)">인물 사전</button>
         <button class="log-tab" onclick="switchTokenTab('review',this)">인물 검수 <b id="reviewTotal" style="font-size:11px;margin-left:2px">-</b></button>
         <button class="log-tab" onclick="switchTokenTab('desk',this)">인물 정리 <b style="font-size:11px;margin-left:2px">실험</b></button>
+        <button class="log-tab" onclick="switchTokenTab('history',this)">정리 기록</button>
       </div>
 
       <!-- 토큰 검색 -->
@@ -675,6 +699,32 @@ main{overflow-y:auto;padding:28px 32px 40px;position:relative}
           <tbody id="reviewBody"></tbody>
         </table>
         <div class="pagination" id="reviewPagination"></div>
+      </div>
+
+      <!-- 정리 기록 (로컬 실험): 인물 정리에서 내린 결정 보기·취소 -->
+      <div id="tokenTab-history" style="display:none">
+        <div class="filter-bar">
+          <div class="filter-group">
+            <label for="histFilter">이름</label>
+            <input type="text" id="histFilter" placeholder="예: 김민준" oninput="renderHistory()">
+          </div>
+          <div class="filter-group">
+            <label for="histAction">작업</label>
+            <select id="histAction" onchange="renderHistory()">
+              <option value="">전체</option>
+              <option value="confirm">별개 인물로 확정</option>
+              <option value="confirm_bulk">한 번에 확정</option>
+              <option value="merge">후보 합치기</option>
+              <option value="attach">식별자 붙이기</option>
+            </select>
+          </div>
+          <button class="btn-reset" onclick="loadHistory()">새로 고침</button>
+        </div>
+        <div class="result-count" id="histCount"></div>
+        <table class="data-table">
+          <thead><tr><th style="width:150px">시각</th><th>작업</th><th>이름</th><th>내용</th><th>메모</th><th style="width:220px"></th></tr></thead>
+          <tbody id="histBody"></tbody>
+        </table>
       </div>
 
       <!-- 인물 정리 (로컬 실험) -->
@@ -2025,15 +2075,17 @@ function switchTokenTab(tab, btn){
   document.querySelectorAll("#page-tokens .log-tab").forEach(b => b.classList.remove("active"));
   if(btn) btn.classList.add("active");
   else document.querySelectorAll("#page-tokens .log-tab").forEach(b => {
-    if(b.textContent.includes(tab === "search" ? "토큰" : tab === "person" ? "인물 사전" : tab === "desk" ? "인물 정리" : "인물 검수")) b.classList.add("active");
+    if(b.textContent.includes(tab === "search" ? "토큰" : tab === "person" ? "인물 사전" : tab === "desk" ? "인물 정리"
+                              : tab === "history" ? "정리 기록" : "인물 검수")) b.classList.add("active");
   });
-  ["search","person","review","desk"].forEach(t => {
+  ["search","person","review","desk","history"].forEach(t => {
     document.getElementById("tokenTab-" + t).style.display = t === tab ? "" : "none";
   });
   if(tab === "search") searchTokens(1);
   if(tab === "person") searchPersons(1);
   if(tab === "review") loadReviews(1);
   if(tab === "desk") openDesk();
+  if(tab === "history") openHistory();
 }
 
 
@@ -2065,6 +2117,16 @@ function deskDot(key){                                                          
   const c = _deskData.cards.find(x => x.key === key);
   return `<span class="desk-letter" style="background:${deskColor(c.letter)}">${c.letter}</span> ${esc(deskCand(key, true))}`;
 }
+function deskState(c){                                                         // 판정 코드 대신 쉬운 말 (코드는 마우스를 올리면)
+  if(c.manual) return {confirm:"관리자가 별개 인물로 확정", merge:"관리자가 합침", attach:"관리자가 식별자로 이음",
+                       confirm_bulk:"관리자가 한 번에 확정"}[c.manual] || "관리자 결정";
+  if(c.reg_id) return "규칙으로 자동 연결됨";
+  return "아직 아무와도 연결 안 됨";
+}
+function deskPerson(p){                                                         // 같은 문서의 다른 사람: '예서윤② 고객 · 끝 1408'
+  const raw = p.phone && _deskRaw[p.phone] ? String(_deskRaw[p.phone]).replace(/\D/g, "").slice(-4) : "";
+  return `${p.name}${p.dup ? "①②③④⑤⑥⑦⑧⑨"[p.nth-1] || p.nth : ""} ${DESK_ROLE[p.role]||p.role}${raw ? " · 끝 " + raw : ""}`;
+}
 function deskVal(t){ return _deskRaw[t] ? esc(_deskRaw[t]) : `<span class="missing">${esc(DESK_LABEL[deskLabel(t)]||deskLabel(t))} (가림)</span>`; }
 
 function openDesk(){
@@ -2093,6 +2155,101 @@ async function loadDeskNames(){
   _deskNames = (await res.json()).items || [];
   _deskSel.clear();                                                               // 목록이 바뀌면 고른 것 초기화
   renderDeskNames();
+}
+
+/* ══ 정리 기록: 인물 정리에서 내린 결정 보기·취소 ══ */
+let _hist = [];
+const HIST_ACTION = {confirm:"별개 인물로 확정", confirm_bulk:"한 번에 확정", merge:"후보 합치기", attach:"식별자 붙이기"};
+
+function openHistory(){
+  if(_restoreMode){ loadHistory(); return; }                                      // 인물 정리와 같은 2차 인증
+  document.getElementById("histBody").innerHTML =
+    '<tr><td colspan="6" style="text-align:center;color:var(--ink2);padding:30px">2차 인증 후에 보여요.</td></tr>';
+  openSecurityModal(
+    "정리 기록은 인물 정리에서 내린 결정(이름 포함)을 보여 주고 취소할 수 있습니다. 비밀번호와 사유를 입력하면 열리고 감사 로그에 남습니다.",
+    () => { setRestoreModeUI(true); loadHistory(); }, null, {restore: true});
+}
+
+async function loadHistory(){
+  document.getElementById("histBody").innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--ink2);padding:30px">불러오는 중…</td></tr>';
+  const res = await fetch("/api/admin/person-desk/history");
+  const data = await res.json().catch(() => ({}));
+  if(!res.ok){ document.getElementById("histBody").innerHTML = `<tr><td colspan="6">${esc(deskErr(data, "불러오지 못했어요."))}</td></tr>`; return; }
+  const groups = [], batches = {};                                                // 일괄 확정은 한 줄로 묶는다
+  for(const g of data.items){
+    if(g.batch){
+      if(!batches[g.batch]){ batches[g.batch] = {...g, id: null, parts: [], names: [], rows: 0, docs: []}; groups.push(batches[g.batch]); }
+      const b = batches[g.batch];
+      b.parts.push(g); b.names.push(...g.names.map(n => ({...n, id: g.id}))); b.rows += g.rows; b.docs.push(...g.docs);
+      b.can_restore = b.can_restore && g.can_restore;
+    } else groups.push(g);
+  }
+  _hist = groups;
+  renderHistory();
+}
+
+function histTime(at){                                                            // '12-01 21:05'
+  if(!at) return "-";
+  const d = new Date(at), z = n => String(n).padStart(2, "0");
+  return `${z(d.getMonth()+1)}-${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}`;
+}
+
+function histWhat(g){                                                             // 내용 칸
+  const docs = [...new Set(g.docs)];
+  if(g.action === "confirm_bulk") return `${g.names.length}명을 각각 확정 인물로`;
+  if(g.action === "merge") return `후보 행 ${g.rows}개를 한 사람으로 · 문서 ${docs.length}건`;
+  if(g.action === "attach") return `${esc(DESK_LABEL[g.label]||g.label||"식별자")}를 ${esc(g.origin_doc||"")}에서 붙임 · 행 ${g.rows}개`;
+  return `같은 이름의 다른 후보와 다른 사람 · 문서 ${docs.length}건`;
+}
+
+function renderHistory(){
+  const f = document.getElementById("histFilter").value.trim();
+  const a = document.getElementById("histAction").value;
+  const list = _hist.filter(g => (!a || g.action === a) && (!f || g.names.some(n => n.name.includes(f))));
+  document.getElementById("histCount").innerHTML = `지금 적용 중인 결정 <b>${list.length}</b>건 (최신순) · 취소하면 그 결정 바로 전 상태로 돌아가요`;
+  document.getElementById("histBody").innerHTML = list.length ? list.map((g, i) => {
+    const key = g.batch ? `b:${g.batch}` : `d:${g.id}`;
+    const names = g.action === "confirm_bulk"
+      ? g.names.slice(0, 12).map(n => `<span class="pp-h" onclick="histOpen('${esc(n.token)}')" title="인물 정리에서 열기">${esc(n.name)}
+          <button class="pp-x" title="이 이름만 취소" onclick="event.stopPropagation();histCancel('d:${esc(n.id)}',this)">✕</button></span>`).join("")
+        + (g.names.length > 12 ? ` <span style="color:var(--ink2)">외 ${g.names.length-12}명</span>` : "")
+      : g.names.map(n => `<span class="pp-h" onclick="histOpen('${esc(n.token)}')" title="인물 정리에서 열기">${esc(n.name)}</span>`).join("");
+    return `<tr>
+      <td style="white-space:nowrap;color:var(--ink2)">${histTime(g.at)}</td>
+      <td style="white-space:nowrap"><b>${esc(HIST_ACTION[g.action]||g.action||"-")}</b>${g.can_restore ? "" : '<div style="font-size:11.5px;color:#8a5a00">예전 결정 · 취소하면 미정으로</div>'}</td>
+      <td>${names}</td>
+      <td style="color:var(--ink2)">${histWhat(g)}</td>
+      <td style="color:var(--ink2)">${esc(g.note || "")}</td>
+      <td style="text-align:right;white-space:nowrap">
+        ${g.names.length === 1 ? `<button class="btn-reset" style="padding:4px 10px" onclick="histOpen('${esc(g.names[0].token)}')">열기</button>` : ""}
+        <button class="btn-reset" style="padding:4px 10px" onclick="histCancel('${esc(key)}',this)">${g.batch ? "묶음 전체 취소" : "결정 취소"}</button></td></tr>`;
+  }).join("") : '<tr><td colspan="6" style="text-align:center;color:var(--ink2);padding:30px">아직 내린 결정이 없어요.</td></tr>';
+}
+
+async function histCancel(key, btn){
+  if(btn.dataset.sure !== "1"){                                                    // 한 번 더 눌러야 실행 (실수 방지)
+    btn.dataset.sure = "1"; btn.dataset.old = btn.textContent; btn.textContent = "한 번 더 누르면 취소";
+    btn.style.borderColor = "#e3a29b"; btn.style.color = "#b03a2e";
+    setTimeout(() => { if(btn.isConnected && btn.dataset.sure === "1"){                // 4초 안에 다시 안 누르면 원래대로
+      btn.dataset.sure = ""; btn.textContent = btn.dataset.old; btn.style.borderColor = ""; btn.style.color = ""; } }, 4000);
+    return;
+  }
+  const body = key.startsWith("b:") ? {batch: key.slice(2)} : {decision_id: key.slice(2)};
+  const res = await fetch("/api/admin/person-desk/history/cancel", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  const data = await res.json().catch(() => ({}));
+  if(!res.ok){ showAdminToast(deskErr(data, "취소하지 못했어요.")); return; }
+  showAdminToast(data.exact ? `취소했어요. 행 ${data.restored}개가 결정 전 상태로 돌아갔어요.`
+                            : `취소했어요. 행 ${data.restored}개를 '미정'으로 풀었어요. 인물 정리에서 다시 정하면 돼요.`);
+  _deskBulkUndo = false;
+  loadHistory();
+}
+
+async function histOpen(token){                                                   // 인물 정리 탭에서 그 이름 열기
+  document.getElementById("deskView").value = "all";                              // 정리 끝난 이름도 보이게
+  document.getElementById("deskFilter").value = "";
+  switchTokenTab("desk");
+  await loadDeskNames();
+  openDeskName(token);
 }
 
 function deskBulkOn(){ return document.getElementById("deskView").value !== "ambiguous"; }   // 헷갈리는 이름 보기에선 일괄 확정 없음
@@ -2202,11 +2359,12 @@ function renderDesk(){
     const labs = [...new Set([...DESK_SLOTS, ...Object.keys(byLab)])];
     return `<div class="desk-card" style="border-color:${deskColor(c.letter)}">
       <h4><span class="desk-letter" style="background:${deskColor(c.letter)}">${c.letter}</span>
-          ${esc(deskCand(c.key, true))}
+          <span class="ttl">${esc(deskCand(c.key, true))}</span>
           <span class="own" style="margin-left:auto;white-space:nowrap;flex-shrink:0;align-self:flex-start;${c.reg_id ? 'background:#e6f4ed;color:#2d7a50' : 'background:#fff3d6;color:#8a5a00'}">${c.reg_id ? "✓ 확정" : "미정"}</span></h4>
-      ${labs.map(l => `<div class="row"><b>${esc(DESK_LABEL[l]||l)}</b>${(byLab[l]||[]).length ? byLab[l].map(deskVal).join(", ") : '<span class="missing">없음</span>'}</div>`).join("")}
-      <div class="row"><b>문서</b>${c.docs.map(x => esc(x)).join(", ")}</div>
-      <div class="row"><b>판정</b>${esc((c.rules||[]).join(", ") || "-")} ${c.reg_id ? "· 확정 연결" : "· 연결 없음"}</div>
+      ${labs.filter(l => (byLab[l]||[]).length).map(l => `<div class="row"><b>${esc(DESK_LABEL[l]||l)}</b><span>${byLab[l].map(deskVal).join(", ")}</span></div>`).join("")}
+      ${labs.some(l => !(byLab[l]||[]).length) ? `<div class="gone">없음: ${labs.filter(l => !(byLab[l]||[]).length).map(l => esc(DESK_LABEL[l]||l)).join(" · ")}</div>` : ""}
+      <div class="row"><b>문서</b><span>${c.docs.length > 4 ? `${c.docs.slice(0,4).map(esc).join(", ")} 외 ${c.docs.length-4}건` : c.docs.map(esc).join(", ")}</span></div>
+      <div class="state" title="규칙 판정: ${esc((c.rules||[]).join(", ") || "-")}">${deskState(c)}</div>
       <div style="display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap">
         <label style="font-size:12.5px;display:flex;gap:4px;align-items:center"><input type="checkbox" class="desk-mergeck" value="${esc(c.key)}" onchange="deskMergeBar()" style="width:auto;margin:0"> 합치기 선택</label>
         ${c.reg_id ? "" : `<button class="btn-reset" style="padding:4px 10px" onclick="deskConfirmAsk('${esc(c.key)}')">별개 인물로 확정</button>`}
@@ -2223,7 +2381,7 @@ function renderDesk(){
   const opts = (i) => D.cards.map(c => `<option value="${esc(D.token)}|${esc(c.key)}"${i.owner_letters.length === 1 && i.owner_letters[0] === c.letter ? " selected" : ""}>${c.letter}. ${esc(deskCand(c.key, false))}</option>`).join("");   // 이미 주인이 있으면 그 후보가 선택된 채로
   const otherOpts = d => d.people.length                                         // 같은 문서에 나온 다른 이름의 사람
     ? `<optgroup label="이 문서의 다른 사람">${d.people.map(p =>
-        `<option value="${esc(p.name_token)}|${esc(p.key)}">${esc(p.name)} · ${esc(DESK_ROLE[p.role]||p.role)} · ${esc(d.doc_id)}</option>`).join("")}</optgroup>` : "";
+        `<option value="${esc(p.name_token)}|${esc(p.key)}">${esc(deskPerson(p))} · ${esc(d.doc_id)}</option>`).join("")}</optgroup>` : "";
   let pendingIds = 0;                                                             // 주인을 판단해야 하는 식별자 수
   const docs = D.docs.map(d => {
     const rows = d.rows.map(r => {
@@ -2234,28 +2392,27 @@ function renderDesk(){
     const idents = d.identifiers.map(i => {
       const ok = deskSettled(d, i);                                               // 주인이 있고 같은 줄 이름과 맞으면 정리된 것
       if(!ok) docPending++;
-      const own = i.owner_letters.length ? `<span class="own">주인: ${i.owner_letters.map(l => deskDot(D.cards.find(x => x.letter === l).key)).join(", ")}</span>`
-               : i.other_owners.length ? `<span class="own other">주인: ${esc(i.other_owners.join("·"))} (다른 사람)</span>`
-               : `<span class="own none">주인 없음 · 판단 필요</span>`;
+      const own = i.owner_letters.length ? `<span class="pill">주인 ${i.owner_letters.map(l => deskDot(D.cards.find(x => x.letter === l).key)).join(", ")}</span>`
+               : i.other_owners.length ? `<span class="pill other">주인: ${esc(i.other_owners.join("·"))} (다른 사람)</span>`
+               : `<span class="pill none">주인 없음 · 판단 필요</span>`;
       const sid = `desksel-${d.no}-${i.token.replace(/[^A-Za-z0-9]/g, "")}`;    // 선택 상자 자리 id
       const select = `<select onchange="deskPreview('${esc(d.doc_id)}','${esc(i.token)}',this)"><option value="">이 식별자는 → 누구 것?</option><optgroup label="${esc(D.name)}">${opts(i)}</optgroup>${otherOpts(d)}</select>`;
-      const just = _deskJust && _deskJust.doc === d.doc_id && _deskJust.token === i.token ? '<span class="own" style="background:#e6f4ed;color:#2d7a50">✓ 방금 붙임</span>' : "";
-      return `<span class="desk-chip"${ok ? "" : ' style="border-color:#e0b64a;background:#fffaf0"'}><span class="lab">${esc(DESK_LABEL[i.label]||i.label)}</span>${deskVal(i.token)} ${own}
-        ${deskLine(d, i.token)}
-        ${ok ? `<span id="${sid}"><button class="btn-reset" style="padding:2px 8px;font-size:12px" onclick="document.getElementById('${sid}').innerHTML=this.dataset.sel" data-sel="${esc(select)}">주인 바꾸기</button></span>` : select}${just}</span>`;
+      const just = _deskJust && _deskJust.doc === d.doc_id && _deskJust.token === i.token ? '<span class="pill ok">✓ 방금 붙임</span>' : "";
+      return `<div class="desk-irow${ok ? "" : " todo"}"><span class="lab">${esc(DESK_LABEL[i.label]||i.label)}</span><span class="val">${deskVal(i.token)}</span>${own}${deskLine(d, i.token)}
+        <span class="act">${just}${ok ? `<span id="${sid}" style="display:contents"><button class="btn-reset" style="padding:3px 10px;font-size:12px" onclick="document.getElementById('${sid}').innerHTML=this.dataset.sel" data-sel="${esc(select)}">주인 바꾸기</button></span>` : select}</span></div>`;
     }).join("") || '<span style="color:var(--ink2);font-size:12.5px">이름 말고 다른 식별자가 없어요</span>';
     pendingIds += docPending;
     const open = docPending > 0 || _deskOpen.has(d.doc_id) || (_deskJust && _deskJust.doc === d.doc_id);   // 판단할 게 있거나 직접 펼친 문서만 펼침
     const badge = docPending ? `<span class="own none">판단할 식별자 ${docPending}개</span>` : '<span class="own" style="background:#e6f4ed;color:#2d7a50">✓ 정리할 것 없음</span>';
     return `<div class="desk-doc" id="deskdoc-${d.doc_id}">
       <div class="hd" style="cursor:pointer" onclick="deskToggle('${esc(d.doc_id)}')"><span class="no">${open ? "▾" : "▸"} ${d.no}</span><b>${esc(d.doc_id)}</b><span>${esc(d.doc_type)}</span>${badge}
-        <span style="margin-left:auto;display:flex;gap:4px;align-items:center;flex-wrap:wrap" onclick="event.stopPropagation()">이 문서에 나온 사람: ${rows}${d.people.map(p =>
-          `<span class="desk-chip" style="margin:0 0 0 6px">${esc(p.name)} ${esc(DESK_ROLE[p.role]||p.role)}</span>`).join("")}</span></div>
+        <span class="desk-people" onclick="event.stopPropagation()">함께 나온 사람 ${rows}${d.people.map(p =>
+          `<span class="pp">${esc(deskPerson(p))}</span>`).join("")}</span></div>
       ${open ? `<div class="idents">${idents}</div><div class="txt">${deskText(d)}</div>` : ""}</div>`;
   }).join("");
   document.getElementById("deskRight").innerHTML =
     `<h3 style="margin:0 0 10px;font-family:'Noto Sans KR'">${esc(D.name)} <small style="font-size:13px;color:var(--ink2);font-weight:400">후보 ${D.cards.length}명 · 문서 ${D.docs.length}건</small>
-       ${D.undo ? '<button class="btn-reset" style="margin-left:8px" onclick="deskUndo()">마지막 붙이기 되돌리기</button>' : ''}</h3>
+       <button class="btn-reset" style="margin-left:8px;padding:4px 10px;font-size:12.5px" onclick="switchTokenTab('history')">정리 기록 보기</button></h3>
      ${deskGuide(D, pendingIds)}
      <div class="desk-cards">${cards}</div><div id="deskMergeBar"></div>${docs}<div id="deskBar"></div>`;
   if(_deskPick) renderDeskBar();
@@ -2305,7 +2462,7 @@ function deskGuide(D, pendingIds){                                              
 
 function deskLine(d, tok){                                                     // 식별자가 나온 줄에 함께 있는 이름 (판단 도움)
   const names = deskLineNames(d, tok);
-  return `<span class="own" style="background:#eef3f3">같은 줄: ${names.length ? esc([...new Set(names)].join(", ")) : "이름 없음"}</span>`;
+  return names.length ? `<span class="pill line">같은 줄: ${esc([...new Set(names)].join(", "))}</span>` : "";   // 이름이 없으면 칩을 안 보인다
 }
 
 async function deskPreview(docId, ident, sel){

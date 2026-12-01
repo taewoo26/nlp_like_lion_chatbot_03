@@ -8,7 +8,10 @@
   GET  /api/admin/person-desk/name?token=      한 이름의 후보 카드 + 관련 문서 + 문서별 식별자
   POST /api/admin/person-desk/attach-preview   식별자를 후보에게 붙이면 어떤 문서가 이어지는지 (DB 쓰기 없음)
   POST /api/admin/person-desk/attach           실제로 붙이기 (vault.person_info · rag.look_up · 감사 로그)
-  POST /api/admin/person-desk/undo             마지막 붙이기 되돌리기 (서버 메모리에 남긴 이전 상태로)
+  POST /api/admin/person-desk/confirm          별개 인물로 확정 / merge 후보 합치기 / confirm-bulk 한 번에 확정
+  POST /api/admin/person-desk/undo             마지막 작업 되돌리기 (서버 메모리에 남긴 이전 상태로)
+  GET  /api/admin/person-desk/history          관리자가 내린 결정 중 지금 적용 중인 것 (정리 기록 탭)
+  POST /api/admin/person-desk/history/cancel   결정 하나(또는 일괄 확정 한 묶음)를 그 결정 전 상태로 되돌린다
 
 원칙
 - 이 API 는 토큰만 돌려준다. 원문(이름 말고 번호·주소 등)은 화면이 기존 /api/admin/restore-doc-tokens 로
@@ -16,7 +19,8 @@
 - 이름 목록은 기존 '인물 검수' 탭과 같은 수준(vault.token_map.normalized 의 이름)만 보여 준다.
 - 붙이기는 기존 병합(/api/admin/persons/merge)과 같은 테이블·같은 감사 로그(audit.person_merge_log)를 쓴다.
 - 주민등록번호처럼 사람마다 하나뿐인 식별자가 이미 다른 값으로 붙어 있는 후보는 잇지 않는다 (충돌).
-- 다시 적재하거나 재판정(rejudge)하면 규칙 판정으로 덮인다. 수동 결정을 보존하는 일은 다음 단계다.
+- 관리자 결정은 evidence.method='manual' 로 표시해 자동 재판정에서 빠진다.
+  결정마다 바로 전 상태(evidence.manual.prev)를 같이 저장해서, 나중에 '정리 기록'에서 그 결정만 취소할 수 있다.
 """
 import json
 import re
@@ -65,6 +69,12 @@ def _doc_chunks(cur, doc_ids):
     for d in out.values():
         d["text"] = "\n".join(d["text"])
     return out
+
+
+def _first_pos(text, token):
+    """문서 본문에서 토큰이 처음 나오는 위치 (없으면 맨 뒤로)."""
+    i = text.find(token)
+    return i if i >= 0 else 10 ** 9
 
 
 def _owners_in_docs(cur, doc_ids):
@@ -256,8 +266,8 @@ def make_router(admin_required):
             name = (vcur.fetchone() or [token])[0]
             all_docs = sorted({d for r in rows for d in r["doc_ids"]})
             owners = _owners_in_docs(vcur, all_docs)
-            vcur.execute("""SELECT person_id, reg_id, token, role, doc_id FROM vault.person_info
-                             WHERE doc_id && %s AND token <> %s""", (all_docs, token))   # 같은 문서에 나온 다른 이름의 사람들
+            vcur.execute("""SELECT person_id, reg_id, token, role, doc_id, COALESCE(info_label, '{}') FROM vault.person_info
+                             WHERE doc_id && %s AND token <> %s ORDER BY created_at, person_id""", (all_docs, token))   # 같은 문서에 나온 다른 이름의 사람들
             others = vcur.fetchall()
             owner_names = {t for o in owners.values() for lst in o.values() for _, t in lst} | {o[2] for o in others}
             vcur.execute("SELECT token, normalized FROM vault.token_map WHERE token = ANY(%s)", (list(owner_names),))
@@ -280,6 +290,8 @@ def make_router(admin_required):
             c["docs"].update(r["doc_ids"])
             c["identifiers"].update(r["info_label"])
             c["status"].add(r["status"])
+            if (r["evidence"] or {}).get("manual"):
+                c["manual"] = (r["evidence"] or {})["manual"].get("action")   # 관리자가 정한 후보 표시
         card_list = sorted(cards.values(), key=lambda c: (min(c["docs"]), c["key"]))
         letters = {}
         for i, c in enumerate(card_list):                 # 화면용 이름표: 후보 A, B, C …
@@ -287,6 +299,7 @@ def make_router(admin_required):
         out_cards = [{"key": c["key"], "letter": letters[c["key"]], "reg_id": c["reg_id"],
                       "person_ids": c["person_ids"], "roles": sorted(c["roles"]), "depts": sorted(c["depts"]),
                       "docs": sorted(c["docs"]), "rules": sorted(c["rules"]), "status": sorted(c["status"]),
+                      "manual": c.get("manual"),
                       "identifiers": [{"token": t, "label": _label(t),
                                        "doc_id": next((d for d in sorted(c["docs"]) if t in docs.get(d, {}).get("tokens", ())), None)}
                                       for t in sorted(c["identifiers"])]}
@@ -299,7 +312,7 @@ def make_router(admin_required):
                 continue
             in_doc = [r for r in rows if doc_id in r["doc_ids"]]
             idents = []
-            for t in sorted(d["tokens"]):
+            for t in sorted(d["tokens"], key=lambda t: (_first_pos(d["text"], t), t)):   # 문서에 나오는 순서대로
                 lab = _label(t)
                 if not lab or lab == "PERSON":
                     continue
@@ -307,9 +320,20 @@ def make_router(admin_required):
                 same = sorted({letters[_key(r)] for r in in_doc if t in r["info_label"]})
                 other = sorted({names.get(nt, "다른 인물") for _, nt in own if nt != token})
                 idents.append({"token": t, "label": lab, "owner_letters": same, "other_owners": other})
-            people = [{"name_token": tok, "name": names.get(tok, "이름 미상"), "key": reg or pid,
-                       "role": role or "unknown"}
-                      for pid, reg, tok, role, ds in others if doc_id in ds]   # 이 문서의 다른 사람 (식별자 주인 후보)
+            people = []                                   # 이 문서의 다른 사람 (식별자 주인 후보), 문서에 나오는 순서
+            for pid, reg, tok, role, ds, info in others:
+                if doc_id not in ds:
+                    continue
+                phone = next((t for t in info if _label(t) == "PHONE_NUMBER"), None)   # 토큰만 넘긴다 (끝자리는 화면이 복원 후 계산)
+                people.append({"name_token": tok, "name": names.get(tok, "이름 미상"), "key": reg or pid,
+                               "role": role or "unknown", "phone": phone, "pos": _first_pos(d["text"], tok)})
+            people.sort(key=lambda p: p["pos"])
+            seen = {}
+            for p in people:                              # 같은 문서에 같은 이름이 둘 이상이면 ①② 로 구분
+                seen[p["name"]] = seen.get(p["name"], 0) + 1
+                p["nth"] = seen[p["name"]]
+            for p in people:
+                p["dup"] = seen[p["name"]] > 1
             out_docs.append({"no": i, "doc_id": doc_id, "doc_type": d["doc_type"], "text": d["text"], "people": people,
                              "person_tokens": sorted(t for t in d["tokens"] if _label(t) == "PERSON"),
                              "rows": [{"person_id": r["person_id"], "letter": letters[_key(r)], "role": r["role"] or "unknown",
@@ -346,6 +370,10 @@ def make_router(admin_required):
                                     "info_label": list(rows[pid]["info_label"]), "evidence": rows[pid]["evidence"]}
                               for pid in touched},
                     "look_up": [list(x) for x in rcur.fetchall()], "new_reg": None}
+        manual.setdefault("id", str(uuid.uuid4()))      # 결정 하나를 가리키는 번호 (정리 기록·취소용)
+        prev_lookup = {}
+        for chunk_id, pid, reg, clues in snapshot["look_up"]:
+            prev_lookup.setdefault(pid, []).append([chunk_id, reg, list(clues or [])])
         reg_id = next((r["reg_id"] for r in target_rows if r["reg_id"]), None)
         if not reg_id:                                    # 대상이 아직 확정 연결이 없으면 새로 만든다
             reg_id = f"reg_{uuid.uuid4()}"
@@ -359,7 +387,9 @@ def make_router(admin_required):
             if pid in attach_pids and identifier and identifier not in info:
                 info.append(identifier)                   # 이 행의 단서에 식별자를 더한다
             ev = dict(r["evidence"] or {})
-            ev["manual"] = manual                         # 관리자 결정 기록 (규칙 판정과 구분)
+            ev["manual"] = dict(manual, new_reg=snapshot["new_reg"],
+                                prev={"reg_id": r["reg_id"], "status": r["status"], "info_label": list(r["info_label"]),
+                                      "evidence": r["evidence"], "look_up": prev_lookup.get(pid, [])})   # 이 결정 바로 전 상태
             ev["method"] = "manual"                       # 자동 재판정에서 빠지는 표시 (person_resolve 가 읽음)
             nsa = {k: v for k, v in (ev.get("not_same_as") or {}).items() if k not in touched}   # 같이 묶인 행끼리는 '다른 사람' 기록을 지운다
             for other in apart_pids:                      # 같은 이름의 다른 후보 → 다른 사람으로 기록
@@ -477,6 +507,7 @@ def make_router(admin_required):
         now = datetime.now(timezone.utc).isoformat()
         listed = {i["token"]: i for i in desk_names(view="all", user=user)["items"]}   # 화면과 같은 기준으로 다시 계산
         done, skipped, snaps = [], [], []
+        batch = str(uuid.uuid4())                         # 이번 일괄 확정 묶음 번호
         with db.vault_conn() as vconn, vconn.cursor() as vcur, db.rag_conn() as rconn, rconn.cursor() as rcur:
             for tok in tokens:
                 item = listed.get(tok)
@@ -488,7 +519,7 @@ def make_router(admin_required):
                 name_rows = _load_name_rows(vcur, tok)
                 sel = [r for r in name_rows if not r["reg_id"]]   # 후보 1명 = 아직 확정 안 된 그 한 사람
                 rows = {r["person_id"]: r for r in name_rows}
-                manual = {"action": "confirm_bulk", "by": user["user_id"], "at": now, "note": body.note}
+                manual = {"action": "confirm_bulk", "by": user["user_id"], "at": now, "note": body.note, "batch": batch}
                 try:
                     _, snap = _write(vconn, vcur, rconn, rcur, user, rows, [r["person_id"] for r in sel], sel, manual,
                                      "인물 정리: 한 번에 확정" + (f" - {body.note}" if body.note else ""),
@@ -535,5 +566,100 @@ def make_router(admin_required):
                           "인물 정리: 마지막 작업 되돌리기"))
             rconn.commit()
         return len(snap["vault"])
+
+    @router.get("/api/admin/person-desk/history")
+    def desk_history(user: dict = Depends(admin_required)):
+        """지금 적용 중인 관리자 결정 목록 (최신순). 같은 결정으로 바뀐 행들을 하나로 묶는다."""
+        with db.vault_conn() as conn, conn.cursor() as cur:
+            cur.execute("""SELECT p.person_id, p.token, t.normalized, p.role, p.doc_id, p.reg_id, p.evidence->'manual'
+                             FROM vault.person_info p LEFT JOIN vault.token_map t ON t.token = p.token
+                            WHERE p.evidence ? 'manual'""")
+            found = cur.fetchall()
+        groups = {}
+        for pid, tok, name, role, docs, reg, m in found:
+            m = m or {}
+            gid = m.get("id") or f'{m.get("at")}|{m.get("action")}|{m.get("by")}'   # 예전 결정은 시각으로 묶는다
+            g = groups.setdefault(gid, {"id": gid, "action": m.get("action"), "at": m.get("at"), "by": m.get("by"),
+                                        "note": m.get("note"), "batch": m.get("batch"), "label": m.get("label"),
+                                        "origin_doc": m.get("origin_doc"), "reg_id": reg, "names": {},
+                                        "rows": 0, "docs": set(), "can_restore": True})
+            g["names"][tok] = name or tok
+            g["rows"] += 1
+            g["docs"].update(docs or [])
+            if "prev" not in m:                           # 이전 상태를 저장하기 전에 내린 결정
+                g["can_restore"] = False
+        items = [dict(g, names=[{"token": t, "name": n} for t, n in sorted(g["names"].items(), key=lambda x: x[1])],
+                      docs=sorted(g["docs"])) for g in groups.values()]
+        items.sort(key=lambda g: g["at"] or "", reverse=True)
+        return {"items": items, "total": len(items)}
+
+    class _CancelBody(BaseModel):
+        decision_id: str | None = None                    # 결정 하나
+        batch: str | None = None                          # 또는 일괄 확정 한 묶음 전체
+        note: str | None = None
+
+    @router.post("/api/admin/person-desk/history/cancel")
+    def desk_history_cancel(body: _CancelBody, user: dict = Depends(admin_required)):
+        """결정을 취소한다. 이전 상태가 저장돼 있으면 그대로 되돌리고, 없으면(예전 결정) '미정'으로 풀어 다시 정하게 한다."""
+        if not body.decision_id and not body.batch:
+            raise HTTPException(status_code=400, detail="취소할 결정을 고르세요.")
+        with db.vault_conn() as vconn, vconn.cursor() as vcur, db.rag_conn() as rconn, rconn.cursor() as rcur:
+            vcur.execute("""SELECT person_id, reg_id, COALESCE(info_label, '{}'), evidence FROM vault.person_info
+                             WHERE evidence ? 'manual'""")
+            rows = []
+            for pid, reg, info, ev in vcur.fetchall():
+                m = ev.get("manual") or {}
+                gid = m.get("id") or f'{m.get("at")}|{m.get("action")}|{m.get("by")}'
+                if (body.batch and m.get("batch") == body.batch) or (body.decision_id and gid == body.decision_id):
+                    rows.append((pid, reg, list(info), ev, m))
+            if not rows:
+                raise HTTPException(status_code=404, detail="이미 취소됐거나 다른 결정으로 바뀐 기록이에요. 새로 고침 해 보세요.")
+            vcur.execute("SELECT reg_id FROM vault.person_registry")
+            regs = {r[0] for r in vcur.fetchall()}
+            pids = [r[0] for r in rows]
+            new_regs = {r[4].get("new_reg") for r in rows if r[4].get("new_reg")} | {r[1] for r in rows if r[1]}
+            plans = []
+            for pid, reg, info, ev, m in rows:
+                prev = m.get("prev")
+                if prev:                                  # 저장된 이전 상태로
+                    p_reg = prev["reg_id"] if prev["reg_id"] in regs else None
+                    plans.append((pid, p_reg, prev["status"] if p_reg or prev["status"] != "resolved" else "unresolved",
+                                  prev["info_label"], prev["evidence"] or {}, prev.get("look_up")))
+                else:                                     # 예전 결정: 관리자 표시만 걷어내고 '미정'으로
+                    ev2 = {k: v for k, v in ev.items() if k not in ("manual", "method")}
+                    ev2["not_same_as"] = {k: v for k, v in (ev.get("not_same_as") or {}).items() if v != "manual"}
+                    if m.get("action") == "attach" and m.get("identifier") in info:
+                        info = [t for t in info if t != m.get("identifier")]
+                    plans.append((pid, None, "unresolved", info, ev2, None))
+            rcur.execute("UPDATE rag.look_up SET reg_id = NULL WHERE person_id = ANY(%s)", (pids,))
+            rconn.commit()                                # 검색 쪽 참조를 먼저 끊는다 (reg 삭제·변경 대비)
+            for pid, p_reg, status, info, ev, _ in plans:
+                vcur.execute("""UPDATE vault.person_info SET reg_id = %s, resolution_status = %s, info_label = %s,
+                                       evidence = %s::jsonb WHERE person_id = %s""",
+                             (p_reg, status, info, json.dumps(ev, ensure_ascii=False), pid))
+            vconn.commit()
+            for pid, p_reg, status, info, ev, lk in plans:
+                if lk:                                    # 검색 쪽도 결정 전 그대로
+                    for chunk_id, reg, clues in lk:
+                        rcur.execute("UPDATE rag.look_up SET reg_id = %s, clues = %s WHERE chunk_id = %s AND person_id = %s",
+                                     (reg if reg in regs else None, clues, chunk_id, pid))
+                else:
+                    rcur.execute("UPDATE rag.look_up SET reg_id = %s WHERE person_id = %s", (p_reg, pid))
+            rcur.execute("""INSERT INTO audit.person_merge_log (reviewer, target_reg_id, target_person_id, source_person_ids, note)
+                            VALUES (%s, %s, %s, %s, %s)""",
+                         (user["user_id"], next(iter(new_regs), None) or "reg_cancel", pids[0], pids,
+                          "인물 정리: 결정 취소" + (f" - {body.note}" if body.note else "")))
+            rconn.commit()
+            for reg in new_regs:                          # 아무도 안 쓰게 된 reg_id 는 지운다
+                vcur.execute("SELECT 1 FROM vault.person_info WHERE reg_id = %s LIMIT 1", (reg,))
+                if vcur.fetchone():
+                    continue
+                rcur.execute("SELECT 1 FROM rag.look_up WHERE reg_id = %s LIMIT 1", (reg,))
+                if rcur.fetchone():
+                    continue
+                vcur.execute("DELETE FROM vault.person_registry WHERE reg_id = %s", (reg,))
+            vconn.commit()
+        _UNDO.pop(user["user_id"], None)                  # 메모리 되돌리기는 더 이상 맞지 않으므로 비운다
+        return {"ok": True, "restored": len(plans), "exact": all(m.get("prev") for *_, m in rows)}
 
     return router
