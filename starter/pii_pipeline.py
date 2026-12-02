@@ -52,10 +52,14 @@ v5 추가
   - pseudonymize(strict=False): 질의에서 정규화할 수 없는 표기가 나와도 오류로 멈추지 않고
     [개인정보] 로 가린 뒤 계속한다 (원문·토큰·매핑 없음). 문서 적재는 기존대로 strict.
 """
+import contextvars
 import hashlib
 import hmac
+import os
 import re
+import threading
 import unicodedata
+from contextlib import contextmanager
 from functools import lru_cache
 
 from . import config
@@ -185,10 +189,120 @@ def region_prefix(address):
 
 
 # ---------------------------------------------------------------- 토큰
-@lru_cache(maxsize=1)
+# 키 버전 (HMAC 키 교체). 키는 .env 의 HMAC_KEY_V{n}, 지금 쓰는 번호는 DB policy.key_state(활성 1개).
+#   - 서버(chat.answer)·적재는 DB 에서 활성 번호를 읽어 use_key()/activate_key() 로 정한다.
+#   - 번호를 정하지 않은 코드(평가 스크립트·테스트)는 예전처럼 HMAC_KEY 를 쓴다.
+#   - HMAC_KEY 는 HMAC_KEY_VERSION 번(기본 1) 키다. 교체 전 .env 를 그대로 쓰면 HMAC_KEY = 1번 키.
+#     교체를 마치면(tools/rotate_hmac.py --finish) HMAC_KEY 를 새 키로, HMAC_KEY_VERSION 을 새 번호로 바꾼다.
+#   - 환경변수에 HMAC_KEY_V{n} 이 없으면 키 파일(config.KEY_FILE: HMAC_KEY_FILE, 없으면 .env)을 다시 읽는다:
+#     켜져 있는 서버가 재시작 없이 새 키를 찾는다.
+_KEY_VERSION = contextvars.ContextVar("hmac_key_version", default=None)
+
+
+def _env_file_value(name):
+    """키 파일에서 다시 읽는다. 찾으면 이 프로세스 환경에도 넣어 다음부터는 파일을 읽지 않는다."""
+    from dotenv import dotenv_values
+    if not config.KEY_FILE.is_file():
+        return None
+    value = dotenv_values(config.KEY_FILE).get(name)
+    if value:
+        os.environ[name] = value
+    return value
+
+
+def key_for(version):
+    """버전 번호의 키(bytes). 없으면 RuntimeError (그 번호의 키를 이 프로세스가 갖고 있지 않음)."""
+    version = int(version)
+    name = f"HMAC_KEY_V{version}"
+    raw = config.env(name) or _env_file_value(name)
+    if not raw and version == int(config.env("HMAC_KEY_VERSION") or 1):
+        raw = config.HMAC_KEY
+    if not raw or not raw.strip():
+        raise RuntimeError(f"HMAC 키 {version}번이 없습니다. 키 파일({config.KEY_FILE})에 HMAC_KEY_V{version} 을 넣으세요.")
+    return raw.encode()
+
+
+def current_key_version():
+    """지금 맥락에서 정한 키 번호. 정하지 않았으면 None (= HMAC_KEY 사용)."""
+    return _KEY_VERSION.get()
+
+
+@contextmanager
+def use_key(version):
+    """with 블록 안에서만 version 번 키로 토큰을 만든다 (요청 하나 단위, chat.answer)."""
+    key_for(version)                                   # 키가 없으면 여기서 바로 실패
+    token = _KEY_VERSION.set(int(version))
+    try:
+        yield
+    finally:
+        _KEY_VERSION.reset(token)
+
+
+class KeyLease:
+    """질문 하나가 키를 쓰는 동안(번호를 정하기 전부터 답변이 끝날 때까지) 표시해 둔다 (chat.answer).
+    키 교체 마무리(service/key_rotation)는 활성 번호가 아닌 표시가 모두 끝날 때까지 옛 키를 지우지 않는다.
+    번호를 정하기 전(version=None)인 표시도 기다린다: 번호를 읽은 직후 set() 전 순간에도 옛 번호일 수 있다."""
+
+    def __init__(self):
+        self.version = None
+
+    def __enter__(self):
+        with _LEASES_LOCK:
+            _LEASES.add(self)
+        return self
+
+    def set(self, version):
+        self.version = int(version)
+
+    def __exit__(self, *exc):
+        with _LEASES_LOCK:
+            _LEASES.discard(self)
+        return False
+
+
+_LEASES: set = set()
+_LEASES_LOCK = threading.Lock()
+
+
+def leases_not_on(version):
+    """지금 진행 중인 표시 중 version 번이 아닌 것(번호 미정 포함). 마무리가 이것들이 끝나기를 기다린다."""
+    with _LEASES_LOCK:
+        return [x for x in _LEASES if x.version != int(version)]
+
+
+def lease_alive(lease):
+    with _LEASES_LOCK:
+        return lease in _LEASES
+
+
+def activate_key(version):
+    """이 프로세스(적재 CLI·워커)의 남은 작업 전체를 version 번 키로 한다."""
+    key_for(version)
+    _KEY_VERSION.set(int(version))
+
+
+def forget_keys(versions):
+    """폐기한 번호의 키를 이 프로세스 메모리에서 지운다 (키 파일 정리 뒤 서버 안에서 부른다, 관리자 화면 키 교체).
+    HMAC_KEY(번호 없는 키)도 키 파일 정리 결과(지금 활성 키)로 다시 맞춘다."""
+    for v in versions:
+        os.environ.pop(f"HMAC_KEY_V{int(v)}", None)
+    config.HMAC_KEY = os.getenv("HMAC_KEY", "")
+
+
+def key_fingerprint(version=None):
+    """키 식별값 = sha256(키) 앞 16자리 (ingest 체크포인트, policy.key_state 와 같은 방식).
+    version=None 이면 지금 맥락의 키."""
+    key = key_for(version) if version is not None else _key()
+    return hashlib.sha256(key).hexdigest()[:16]
+
+
 def _key():
+    version = _KEY_VERSION.get()
+    if version is not None:
+        return key_for(version)
     if not config.HMAC_KEY or not config.HMAC_KEY.strip():
-        raise RuntimeError("HMAC_KEY 가 비어 있습니다. .env 에 팀 공통 키를 넣으세요 (openssl rand -hex 32).")
+        raise RuntimeError(f"HMAC_KEY 가 비어 있습니다. 키 파일({config.KEY_FILE})에 HMAC_KEY 를 넣으세요 "
+                           "(python -c \"import secrets; print(secrets.token_hex(32))\").")
     return config.HMAC_KEY.encode()
 
 

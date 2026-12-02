@@ -108,7 +108,6 @@ def save_mappings(cur, mapping):
 # ---------------------------------------------------------------- 배치 적재·이어하기
 def run_settings(a, region_on, role_on):
     """이어하기가 같은 조건의 실행인지 확인하는 값. 원문·키는 넣지 않는다 (해시만)."""
-    key = (config.env("HMAC_KEY") or "").encode()
     return {
         "data": Path(a.data).name,
         "data_sha256": hashlib.sha256(Path(a.data).read_bytes()).hexdigest(),
@@ -118,7 +117,7 @@ def run_settings(a, region_on, role_on):
         "embed_tokens": config.env("EMBED_TOKENS", ""), "address_mode": config.env("ADDRESS_MODE", ""),
         "name_link": config.env("NAME_LINK", ""), "region_meta": region_on, "role_meta": role_on,
         "person_dict": config.meta_on("PERSON_DICT"),
-        "hmac_key_sha256": hashlib.sha256(key).hexdigest()[:16],
+        "hmac_key_sha256": pii_pipeline.key_fingerprint(),   # 지금 쓰는 번호의 키 (activate_key 뒤에 부른다)
     }
 
 
@@ -234,7 +233,9 @@ def process_doc(d, max_chars, region_on, role_on, rules, detected=None, source="
 _WORKER = {}
 
 
-def _init_worker(max_chars, region_on, role_on, rules, source="pipeline"):
+def _init_worker(max_chars, region_on, role_on, rules, source="pipeline", key_version=None):
+    if key_version is not None:
+        pii_pipeline.activate_key(key_version)   # 워커는 새 프로세스라 부모가 정한 키 번호를 다시 정한다
     for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
         os.environ[name] = "1"          # 워커끼리 코어를 두고 다투지 않게 한다
     try:
@@ -260,7 +261,8 @@ def make_pool(workers, a, region_on, role_on, rules):
         return None
     import multiprocessing
     return multiprocessing.get_context("spawn").Pool(
-        workers, initializer=_init_worker, initargs=(a.max_chars, region_on, role_on, rules, a.source))
+        workers, initializer=_init_worker,
+        initargs=(a.max_chars, region_on, role_on, rules, a.source, pii_pipeline.current_key_version()))
 
 
 def prepare(docs, a, region_on, role_on, rules, pool=None):
@@ -355,8 +357,12 @@ def _main():
     dict_on = config.meta_on("PERSON_DICT")
     if dict_on:
         from .person_ingest import run
-        run(docs, a, pseudo_path)
+        run(docs, a, pseudo_path)                      # 키 번호는 잠금을 얻은 뒤 정한다 (person_ingest.run)
         return a
+    # PERSON_DICT=off: 시작할 때 활성 키 번호를 한 번 읽는다. 이 경로는 배치마다 커밋하고 잠금이 없어
+    # 키 교체와 동시에 실행되면 막지 못한다 (한계, 설계 문서). 교체 중에는 적재하지 않는다.
+    with db.rag_conn() as conn, conn.cursor() as cur:
+        pii_pipeline.activate_key(db.active_key_version(cur))
     rules = None
     if role_on or dict_on:
         with db.rag_conn() as conn, conn.cursor() as cur:
