@@ -1513,9 +1513,9 @@ function deskLineNames(d, tok){                                                 
 function deskSettled(d, i){                                                      // 판단할 필요가 없는 식별자인가
   const owners = i.owner_letters.length === 1 ? [_deskData.name] : i.owner_letters.length ? [] : i.other_owners;
   if(owners.length !== 1) return false;                                           // 주인이 없거나 여럿이면 판단 필요
-  if(d.rows.length + d.people.length === 1) return true;                          // 문서에 사람이 한 명뿐이면 그 사람 것이 확실
   const flat = x => String(x).replace(/\s+/g, "");                               // '김 수아' = '김수아'
-  return deskLineNames(d, i.token).map(flat).includes(flat(owners[0]));           // 여럿이면 같은 줄에 주인 이름이 있어야 확실
+  const line = deskLineNames(d, i.token).map(flat);
+  return !line.length || line.includes(flat(owners[0]));                          // 같은 줄에 '다른 사람' 이름만 있을 때만 다시 보게 한다
 }
 
 function deskToggle(docId){                                                       // 문서 펼치기·접기
@@ -1568,6 +1568,12 @@ function renderDeskBar(){
   const whys = data.docs.filter(s => s.why).map(s => `<div class="why">${no[s.doc_id] ? no[s.doc_id] + "번 " : ""}${esc(s.doc_id)}: ${esc(s.why)}</div>`).join("");
   document.querySelectorAll(".desk-doc").forEach(el => el.classList.remove("hl"));
   data.docs.filter(s => s.state === "new").forEach(s => document.getElementById("deskdoc-" + s.doc_id)?.classList.add("hl"));
+  if(!(data.link_pids || []).length && !(data.attach_pids || []).length){          // 고른 사람이 이미 주인이면 바꿀 게 없다
+    document.getElementById("deskBar").innerHTML = `<div class="desk-bar">
+      <b>${esc(DESK_LABEL[data.label]||data.label)} ${deskVal(body.identifier)}</b> 은(는) 이미 ${who} 것으로 되어 있어요. 바꿀 게 없어요.
+      <div style="display:flex;justify-content:flex-end;margin-top:6px"><button class="btn-reset" onclick="_deskPick=null;renderDesk()">닫기</button></div></div>`;
+    return;
+  }
   document.getElementById("deskBar").innerHTML = `<div class="desk-bar">
     <b>${esc(DESK_LABEL[data.label]||data.label)} ${deskVal(body.identifier)}</b> 을(를)
     ${who} 것으로 붙이면
