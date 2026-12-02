@@ -57,6 +57,7 @@ import hashlib
 import hmac
 import os
 import re
+import threading
 import unicodedata
 from contextlib import contextmanager
 from functools import lru_cache
@@ -235,6 +236,43 @@ def use_key(version):
         yield
     finally:
         _KEY_VERSION.reset(token)
+
+
+class KeyLease:
+    """질문 하나가 키를 쓰는 동안(번호를 정하기 전부터 답변이 끝날 때까지) 표시해 둔다 (chat.answer).
+    키 교체 마무리(service/key_rotation)는 활성 번호가 아닌 표시가 모두 끝날 때까지 옛 키를 지우지 않는다.
+    번호를 정하기 전(version=None)인 표시도 기다린다: 번호를 읽은 직후 set() 전 순간에도 옛 번호일 수 있다."""
+
+    def __init__(self):
+        self.version = None
+
+    def __enter__(self):
+        with _LEASES_LOCK:
+            _LEASES.add(self)
+        return self
+
+    def set(self, version):
+        self.version = int(version)
+
+    def __exit__(self, *exc):
+        with _LEASES_LOCK:
+            _LEASES.discard(self)
+        return False
+
+
+_LEASES: set = set()
+_LEASES_LOCK = threading.Lock()
+
+
+def leases_not_on(version):
+    """지금 진행 중인 표시 중 version 번이 아닌 것(번호 미정 포함). 마무리가 이것들이 끝나기를 기다린다."""
+    with _LEASES_LOCK:
+        return [x for x in _LEASES if x.version != int(version)]
+
+
+def lease_alive(lease):
+    with _LEASES_LOCK:
+        return lease in _LEASES
 
 
 def activate_key(version):

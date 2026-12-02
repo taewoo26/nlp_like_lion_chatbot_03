@@ -10,6 +10,8 @@
   - prepare 가 키 파일에 새 키를 쓰면, 이 서버는 재시작 없이 그 키를 읽어 두 키를 함께 쓸 수 있다 (pii_pipeline.key_for).
   - finish 가 키 파일을 정리한 뒤 이 서버 메모리의 옛 키도 지운다 (pii_pipeline.forget_keys).
   옛 키는 finish 때 지운다. apply 직후에는 커밋 전에 시작한 질문이 옛 키로 끝날 수 있어 바로 지우지 않는다.
+  finish 는 옛 번호(또는 번호 미정)로 진행 중인 질문(pii_pipeline.KeyLease)이 모두 끝날 때까지 최대
+  FINISH_WAIT_SECONDS 기다리고, 넘으면 Busy(409)로 거절한다. finish 를 시작한 뒤 들어온 질문은 새 번호를 읽으므로 기다리지 않는다.
 한 번에 한 단계만 실행한다(서버 안 잠금 + DB advisory lock). 서버 프로세스 1개를 가정한다 (워커 여러 개면 다시 설계).
 권한 확인(is_admin)·2차 인증은 app.py 가 한 뒤 부른다. 확인 문구 비교는 여기서 한다.
 """
@@ -18,6 +20,7 @@ import secrets
 import threading
 import time
 
+from starter import pii_pipeline
 from tools import rotate_hmac
 
 CONFIRM_PHRASE = "키 교체"
@@ -26,6 +29,7 @@ SYNC_STEPS = {"prepare": rotate_hmac.prepare, "dry_run": rotate_hmac.dry_run, "f
 _lock = threading.Lock()          # prepare·dry_run·apply·finish 가 겹치지 않게
 _jobs: dict = {}                  # job_id → 상태 (서버 메모리, 재시작하면 사라짐. 영구 기록은 audit.key_rotation_log)
 _MAX_JOBS = 20
+FINISH_WAIT_SECONDS = 120         # 옛 키로 진행 중인 질문(LLM 응답 대기 포함)을 기다리는 최대 시간
 
 
 class Busy(RuntimeError):
@@ -54,13 +58,36 @@ def status():
     return out
 
 
+def _active_version():
+    return next(v["version"] for v in rotate_hmac.status()["versions"] if v["status"] == "active")
+
+
+def wait_old_key_requests(timeout=None):
+    """활성 번호가 아닌 키로 진행 중인 질문이 끝날 때까지 기다린다. 기다린 초를 돌려준다. 넘으면 Busy."""
+    timeout = FINISH_WAIT_SECONDS if timeout is None else timeout
+    waiting = pii_pipeline.leases_not_on(_active_version())   # 지금 있는 것만 기다린다 (새 질문은 새 번호를 읽음)
+    t0 = time.time()
+    while True:
+        left = [x for x in waiting if pii_pipeline.lease_alive(x)]
+        if not left:
+            return time.time() - t0
+        if time.time() - t0 >= timeout:
+            raise Busy(f"옛 키로 진행 중인 질문 {len(left)}건이 {timeout:.0f}초 안에 끝나지 않았습니다. 잠시 후 다시 마무리하세요.")
+        time.sleep(0.2)
+
+
 def run_sync(step: str, actor: str):
-    """prepare·dry_run·finish. 다른 단계가 진행 중이면 Busy."""
+    """prepare·dry_run·finish. 다른 단계가 진행 중이면 Busy. finish 는 옛 키로 진행 중인 질문을 먼저 기다린다."""
     fn = SYNC_STEPS[step]
     if not _lock.acquire(blocking=False):
         raise Busy("다른 키 교체 단계가 진행 중입니다.")
     try:
-        return fn(actor=actor)
+        if step != "finish":
+            return fn(actor=actor)
+        waited = wait_old_key_requests()
+        result = fn(actor=actor)
+        result.setdefault("seconds", {})["진행 중 질문 대기"] = round(waited, 3)
+        return result
     finally:
         _lock.release()
 

@@ -408,6 +408,13 @@ def apply(actor="cli", progress=None):
             verify(cur, plan, pending)
             times["검증"] = time.perf_counter() - t
 
+            hold = float(os.getenv("REKEY_TEST_HOLD_SECONDS", "0") or 0)   # 무중단 측정 전용(tools/rekey_load_test.py), 기본 0
+            if hold > 0:                                  # 잠금·미커밋 상태를 늘려 '교체 도중' 검색·업로드를 재현한다
+                progress("테스트 대기")
+                t = time.perf_counter()
+                time.sleep(hold)
+                times["테스트 대기"] = time.perf_counter() - t
+
             progress("커밋")
             cur.execute("UPDATE policy.key_state SET status = 'retired', retired_at = now() WHERE version = %s", (active,))
             cur.execute("UPDATE policy.key_state SET status = 'active', activated_at = now() WHERE version = %s", (pending,))

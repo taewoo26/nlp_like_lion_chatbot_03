@@ -180,6 +180,13 @@ KEY_ROTATED_NOTICE = ("※ 개인정보 보호 키가 교체되어 이전 질문
 
 
 def answer(query, k=3, context=None, scope=None):
+    """질문 하나 처리. 키 사용 표시(KeyLease)로 감싸, 키 교체 마무리가 이 질문이 끝날 때까지 옛 키를 지우지 않게 한다."""
+    from . import pii_pipeline
+    with pii_pipeline.KeyLease() as lease:
+        return _answer_with_key(query, k, context, scope, lease)
+
+
+def _answer_with_key(query, k, context, scope, lease):
     """context: 직전 재질문 (service/app.py). 지금 질문이 조각이면 직전 질문과 합쳐서 찾는다.
     scope: 열람 가능한 doc_id 목록 (service/app.py). None 이면 제한 없음.
 
@@ -196,6 +203,7 @@ def answer(query, k=3, context=None, scope=None):
             conn.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
             with conn.cursor() as cur:
                 version = db.active_key_version(cur)          # 이 트랜잭션의 첫 조회 = 스냅숏 시점
+            lease.set(version)                                # 이 번호의 키를 답변 끝까지 쓴다 (마무리가 기다림)
             rotated = bool(context) and (context.get("key_version") or 1) != version
             if rotated:
                 context = None
