@@ -427,3 +427,47 @@ main{overflow-y:auto;padding:28px 32px 40px;position:relative}
 .done-chip{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;font-size:13px;padding:4px 10px 4px 6px;border:1px solid var(--line);border-radius:99px;background:#eef6f1;cursor:pointer}
 .done-chip input{width:auto;margin:0}
 .done-chip .desk-letter{width:20px;height:20px;font-size:11px}
+
+/* 인물 정리: 문서 보기 (가운데 문서 + 오른쪽 판단 상자) */
+.dv{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:14px;align-items:start;margin-top:6px}
+.dv-doc{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px 16px;min-width:0}
+.dv-nav{display:flex;align-items:center;gap:10px;margin-bottom:8px}
+.dv-arrow{padding:6px 12px;font-size:13px}
+.dv-arrow:disabled{opacity:.35;cursor:default}
+.dv-title{flex:1;text-align:center}
+.dv-title b{font-size:16px}
+.dv-title span{color:var(--ink2);margin-left:4px}
+.dv-title small{display:block;color:var(--ink2);font-size:12.5px;margin-top:2px}
+.dv-people{display:flex;flex-wrap:wrap;gap:4px;align-items:center;font-size:12.5px;color:var(--ink2);margin-bottom:8px}
+.dv-people .pp{white-space:nowrap;border:1px solid var(--line);background:var(--bg);border-radius:99px;padding:2px 9px;color:var(--ink)}
+.dv-txt{max-height:62vh;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--bg);font-size:14px;line-height:1.8}
+.dv-line{padding:1px 6px;border-radius:6px;white-space:pre-wrap}
+.dv-line.me{background:#fff3c4}
+.dv-txt .id.flash{outline:2px solid var(--cap);outline-offset:2px;border-radius:4px;background:#d9ecec}
+.dv-dots{display:flex;flex-wrap:wrap;gap:4px;margin-top:10px}
+.dv-dot{width:18px;height:8px;border-radius:4px;border:none;padding:0;cursor:pointer;background:#d8e9df}
+.dv-dot.todo{background:#f1cf7a}
+.dv-dot.on{outline:2px solid var(--ink);outline-offset:1px}
+.dv-help{font-size:11.5px;color:var(--ink2);margin-top:6px}
+.dv-side{display:flex;flex-direction:column;gap:8px;position:sticky;top:12px}
+.dv-side-h{font-size:13px;font-weight:700;color:var(--ink2)}
+.dv-empty{font-size:12.5px;color:var(--ink2);padding:10px;border:1px dashed var(--line);border-radius:10px}
+.dv-box{background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+.dv-box.todo{border-color:#e0b64a;background:#fffaf0}
+.dv-box.just{border-color:#7fbf9a}
+.dv-box-h{display:flex;justify-content:space-between;font-size:12px;color:var(--ink2)}
+.dv-ok{color:#2d7a50;font-weight:700}
+.dv-todo{color:#8a5a00;font-weight:700}
+.dv-val{font-size:15px;font-weight:700;margin:2px 0}
+.dv-meta{font-size:12px;color:var(--ink2);margin-bottom:6px}
+.dv-picks{display:flex;flex-wrap:wrap;gap:5px}
+.dv-pick{display:inline-flex;align-items:center;gap:5px;font:inherit;font-size:12.5px;padding:4px 10px 4px 5px;border:1px solid var(--line);border-radius:99px;background:#fff;cursor:pointer;white-space:nowrap}
+.dv-pick:hover{border-color:var(--cap)}
+.dv-pick.here{border-color:#b9c9c9;background:#f3f8f8}
+.dv-pick.cur{border-color:#2d7a50;background:#e6f4ed}
+.dv-pick.other{padding-left:10px;background:#fdf1ef;border-color:#f0cfc9}
+.dv-pick .desk-letter{width:18px;height:18px;font-size:10.5px}
+@media (max-width:1200px){.dv{grid-template-columns:1fr}.dv-side{position:static}}
+.dv-side .desk-bar{position:static;box-shadow:none;margin:0 0 4px;font-size:13px}
+.dv-side .desk-bar input{width:100%}
+.dv-side .desk-bar > div[style*="display:flex"]{flex-wrap:wrap}

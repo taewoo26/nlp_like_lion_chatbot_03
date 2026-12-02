@@ -1158,7 +1158,9 @@ let _deskNames = [], _deskCur = null, _deskData = null, _deskRaw = {}, _deskPick
 const _deskOpen = new Set();                                                      // 직접 펼친 문서
 const _deskSel = new Set();
 let _deskBulkUndo = false;
-let _deskShowDone = false, _deskShowDocs = false;                                // 확정 후보 카드·정리 끝난 문서 펼침 여부                                                        // 방금 일괄 확정을 했는지                                                       // 한 번에 확정하려고 고른 이름 토큰
+let _deskShowDone = false, _deskShowDocs = false;
+let _deskDocIdx = 0, _deskDocId = null, _deskShowOther = false;                 // 문서 보기: 지금 문서, 다른 사람 식별자 펼침
+const _deskBoxOpen = new Set();                                                   // '주인 바꾸기'를 연 상자                                // 확정 후보 카드·정리 끝난 문서 펼침 여부                                                        // 방금 일괄 확정을 했는지                                                       // 한 번에 확정하려고 고른 이름 토큰
 let _deskConfirmKey = null;                                                       // 별개 확정 메모칸을 연 후보   // _deskJust: 방금 붙인 칩
 
 function deskLabel(t){ const m = /^<([A-Z_]+)_[0-9a-f]+>$/.exec(t||""); return m ? m[1] : ""; }
@@ -1372,7 +1374,8 @@ async function deskConfirmBulk(){
 }
 
 async function openDeskName(token){
-  if(token !== _deskCur){ _deskShowDone = false; _deskShowDocs = false; }         // 다른 이름이면 접힌 상태로 시작
+  if(token !== _deskCur){ _deskShowDone = false; _deskShowDocs = false;           // 다른 이름이면 접힌 상태로 시작
+    _deskDocId = null; _deskDocIdx = -1; _deskShowOther = false; _deskBoxOpen.clear(); }   // 문서 보기는 판단 남은 첫 문서부터
   _deskCur = token; _deskPick = null; _deskJust = null; _deskConfirmKey = null; _deskOpen.clear(); renderDeskNames();        // 다른 이름을 열면 표시 초기화
   const right = document.getElementById("deskRight");
   right.innerHTML = '<div class="desk-empty">불러오는 중…</div>';
@@ -1406,10 +1409,89 @@ function deskText(d){                                                           
     const t = `<${inner}>`;
     const v = _deskRaw[t] ? esc(_deskRaw[t]) : `<span class="tk">${esc(t)}</span>`;
     if(t === me) return `<span class="me">${v}</span>`;
-    if(ids.has(t)) return `<span class="id">${v}</span>`;
+    if(ids.has(t)) return `<span class="id" data-tok="${esc(t)}">${v}</span>`;
     return v;
   });
 }
+
+function deskDocInfo(d){                                                         // 문서 한 건: 이 이름과 이어진 식별자 / 다른 사람 식별자 / 판단 남은 것
+  const me = _deskData.token, mine = [], other = [], pending = [];
+  const lone = d.people.length === 0;                                             // 문서에 이 이름 말고 다른 사람이 없음
+  for(const i of d.identifiers){
+    if(i.clue === false) continue;                                                // 주소 등 참고용은 상자로 만들지 않음
+    const line = (d.text.split("\n").find(l => l.includes(i.token)) || "");
+    const names = line.match(/<PERSON_[0-9a-f]+>/g) || [];
+    const related = names.includes(me) || i.owner_letters.length > 0 || (lone && !names.length);
+    (related ? mine : other).push(i);
+    if(related && !deskSettled(d, i)) pending.push(i);
+  }
+  return {mine, other, pending};
+}
+
+function deskLinesMark(d){                                                       // 본문을 줄 단위로: 이 이름이 나온 줄은 노랗게
+  const me = _deskData.token;
+  const raw = d.text.split("\n");
+  return deskText(d).split("\n").map((html, k) =>
+    `<div class="dv-line${(raw[k] || "").includes(me) ? " me" : ""}">${html || "&nbsp;"}</div>`).join("");
+}
+
+function deskBox(d, i, mine){                                                    // 오른쪽 판단 상자 하나
+  const D = _deskData;
+  const done = deskSettled(d, i);
+  const flat = x => String(x).replace(/\s+/g, "");
+  const lineNames = deskLineNames(d, i.token).map(flat);
+  const inDoc = new Set(d.rows.map(r => r.letter));                               // 이 문서에 나온 후보
+  const cands = [...D.cards].sort((a, b) => (inDoc.has(b.letter) - inDoc.has(a.letter)));
+  const btns = cands.map(c => `<button class="dv-pick${i.owner_letters.includes(c.letter) ? " cur" : ""}${inDoc.has(c.letter) ? " here" : ""}"
+        onclick="deskPickTo('${esc(d.doc_id)}','${esc(i.token)}','${esc(D.token)}|${esc(c.key)}',this.dataset.l)" data-l="${esc(c.letter + ". " + deskCand(c.key, false))}">
+        <span class="desk-letter" style="background:${deskColor(c.letter)}">${c.letter}</span>${esc(deskCand(c.key, false).replace(D.name + " · ", ""))}</button>`).join("");
+  const others = d.people.filter(p => lineNames.includes(flat(p.name)))           // 같은 줄에 있는 다른 이름 사람만 버튼으로
+    .map(p => `<button class="dv-pick other" onclick="deskPickTo('${esc(d.doc_id)}','${esc(i.token)}','${esc(p.name_token)}|${esc(p.key)}',this.dataset.l)"
+        data-l="${esc(deskPerson(p))}">${esc(deskPerson(p))}</button>`).join("");
+  const owner = i.owner_letters.length ? `주인 ${i.owner_letters.map(l => deskDot(D.cards.find(x => x.letter === l).key)).join(", ")}`
+              : i.other_owners.length ? `주인: ${esc(i.other_owners.join("·"))} (다른 사람)` : "주인 없음";
+  const just = _deskJust && _deskJust.doc === d.doc_id && _deskJust.token === i.token;
+  const open = !done || _deskBoxOpen.has(i.token);
+  return `<div class="dv-box${done ? " ok" : " todo"}${just ? " just" : ""}" onmouseenter="deskFlash('${esc(i.token)}',true)" onmouseleave="deskFlash('${esc(i.token)}',false)">
+    <div class="dv-box-h"><span>${esc(DESK_LABEL[i.label]||i.label)}</span>${done ? '<span class="dv-ok">✓ 정리됨</span>' : '<span class="dv-todo">판단 필요</span>'}</div>
+    <div class="dv-val">${deskVal(i.token)}</div>
+    <div class="dv-meta">${owner}${lineNames.length ? ` · 같은 줄: ${esc(deskLineNames(d, i.token).join(", "))}` : ""}${just ? " · ✓ 방금 붙임" : ""}</div>
+    ${open ? `<div class="dv-picks">${btns}${others}</div>` : `<button class="desk-link" onclick="_deskBoxOpen.add('${esc(i.token)}');renderDesk()">주인 바꾸기</button>`}
+  </div>`;
+}
+
+function deskFlash(tok, on){                                                     // 상자에 마우스를 올리면 본문에서 그 값을 표시
+  document.querySelectorAll(`.dv-txt [data-tok="${CSS.escape(tok)}"]`).forEach(el => {
+    el.classList.toggle("flash", on);
+    if(on) el.scrollIntoView({block: "nearest", behavior: "smooth"});
+  });
+}
+
+function deskGo(k){                                                               // 문서 넘기기
+  if(!_deskData) return;
+  const n = _deskData.docs.length;
+  if(k < 0 || k >= n) return;
+  _deskDocIdx = k; _deskDocId = _deskData.docs[k].doc_id; _deskShowOther = false; _deskBoxOpen.clear();
+  _deskPick = null;
+  renderDesk();
+}
+
+function deskGoNextTodo(){                                                        // 판단 남은 다음 문서 (없으면 처음부터 찾음)
+  const D = _deskData; if(!D) return;
+  const n = D.docs.length;
+  for(let s = 1; s <= n; s++){
+    const k = (_deskDocIdx + s) % n;
+    if(deskDocInfo(D.docs[k]).pending.length){ deskGo(k); return; }
+  }
+}
+
+document.addEventListener("keydown", e => {                                       // ← → 로 문서 넘기기 (입력 중이 아닐 때만)
+  const desk = document.getElementById("tokenTab-desk");
+  if(!_deskData || !desk || desk.style.display === "none") return;
+  if(/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || "")) return;
+  if(e.key === "ArrowLeft"){ deskGo(_deskDocIdx - 1); e.preventDefault(); }
+  if(e.key === "ArrowRight"){ deskGo(_deskDocIdx + 1); e.preventDefault(); }
+});
 
 function renderDesk(){
   const D = _deskData; if(!D) return;
@@ -1451,48 +1533,45 @@ function renderDesk(){
   const otherOpts = d => d.people.length                                         // 같은 문서에 나온 다른 이름의 사람
     ? `<optgroup label="이 문서의 다른 사람">${d.people.map(p =>
         `<option value="${esc(p.name_token)}|${esc(p.key)}">${esc(deskPerson(p))} · ${esc(d.doc_id)}</option>`).join("")}</optgroup>` : "";
-  let pendingIds = 0;                                                             // 주인을 판단해야 하는 식별자 수
-  const docList = D.docs.map(d => {
-    const rows = d.rows.map(r => {
-      const c = D.cards.find(x => x.letter === r.letter);
-      return `<span style="display:inline-flex;gap:4px;align-items:center;margin-left:6px">${deskDot(c.key)}</span>`;
-    }).join("");
-    let docPending = 0;                                                           // 이 문서에서 판단할 식별자 수
-    const idents = d.identifiers.map(i => {
-      if(i.clue === false)                                                        // 주소 등: 사람 단서가 아니라 참고로만 보여 줌
-        return `<div class="desk-irow"><span class="lab">${esc(DESK_LABEL[i.label]||i.label)}</span><span class="val">${deskVal(i.token)}</span>
-          <span class="pill" title="주소는 가족·동료가 같이 쓸 수 있어 사람을 구분하는 단서로 쓰지 않아요">참고용 · 단서 아님</span></div>`;
-      const ok = deskSettled(d, i);                                               // 주인이 있고 같은 줄 이름과 맞으면 정리된 것
-      if(!ok) docPending++;
-      const own = i.owner_letters.length ? `<span class="pill">주인 ${i.owner_letters.map(l => deskDot(D.cards.find(x => x.letter === l).key)).join(", ")}</span>`
-               : i.other_owners.length ? `<span class="pill other">주인: ${esc(i.other_owners.join("·"))} (다른 사람)</span>`
-               : `<span class="pill none">주인 없음 · 판단 필요</span>`;
-      const sid = `desksel-${d.no}-${i.token.replace(/[^A-Za-z0-9]/g, "")}`;    // 선택 상자 자리 id
-      const select = `<select onchange="deskPreview('${esc(d.doc_id)}','${esc(i.token)}',this)"><option value="">이 식별자는 → 누구 것?</option><optgroup label="${esc(D.name)}">${opts(i)}</optgroup>${otherOpts(d)}</select>`;
-      const just = _deskJust && _deskJust.doc === d.doc_id && _deskJust.token === i.token ? '<span class="pill ok">✓ 방금 붙임</span>' : "";
-      return `<div class="desk-irow${ok ? "" : " todo"}"><span class="lab">${esc(DESK_LABEL[i.label]||i.label)}</span><span class="val">${deskVal(i.token)}</span>${own}${deskLine(d, i.token)}
-        <span class="act">${just}${ok ? `<span id="${sid}" style="display:contents"><button class="btn-reset" style="padding:3px 10px;font-size:12px" onclick="document.getElementById('${sid}').innerHTML=this.dataset.sel" data-sel="${esc(select)}">주인 바꾸기</button></span>` : select}</span></div>`;
-    }).join("") || '<span style="color:var(--ink2);font-size:12.5px">이름 말고 다른 식별자가 없어요</span>';
-    pendingIds += docPending;
-    const open = docPending > 0 || _deskOpen.has(d.doc_id) || (_deskJust && _deskJust.doc === d.doc_id);   // 판단할 게 있거나 직접 펼친 문서만 펼침
-    const badge = docPending ? `<span class="own none">판단할 식별자 ${docPending}개</span>` : '<span class="own" style="background:#e6f4ed;color:#2d7a50">✓ 정리할 것 없음</span>';
-    const ___html = `<div class="desk-doc" id="deskdoc-${d.doc_id}">
-      <div class="hd" style="cursor:pointer" onclick="deskToggle('${esc(d.doc_id)}')"><span class="no">${open ? "▾" : "▸"} ${d.no}</span><b>${esc(d.doc_id)}</b><span>${esc(d.doc_type)}</span>${badge}
-        <span class="desk-people" onclick="event.stopPropagation()">함께 나온 사람 ${rows}${d.people.map(p =>
-          `<span class="pp">${esc(deskPerson(p))}</span>`).join("")}</span></div>
-      ${open ? `<div class="idents">${idents}</div><div class="txt">${deskText(d)}</div>` : ""}</div>`;
-    return {html: ___html, open};
-  });
-  const busyDocs = docList.filter(x => x.open), calmDocs = docList.filter(x => !x.open);   // 볼 문서 / 정리 끝난 문서
-  const docs = busyDocs.map(x => x.html).join("")
-    + (calmDocs.length ? `<div class="desk-sec">${busyDocs.length ? "정리할 것 없는 문서" : "문서"} ${calmDocs.length}건${busyDocs.length ? "" : " 모두 정리됨"}
-          <button class="desk-link" onclick="_deskShowDocs=!_deskShowDocs;renderDesk()">${_deskShowDocs ? "접기" : "펼치기"}</button></div>
-        ${_deskShowDocs ? calmDocs.map(x => x.html).join("") : ""}` : "");
+  // ── 문서 보기: 가운데 문서 한 건 + 오른쪽 판단 상자 ──
+  const info = D.docs.map(d => deskDocInfo(d));                                   // 문서마다 판단할 식별자 계산
+  const pendingIds = info.reduce((n, x) => n + x.pending.length, 0);
+  if(_deskDocId) _deskDocIdx = Math.max(0, D.docs.findIndex(d => d.doc_id === _deskDocId));   // 다시 그려도 같은 문서
+  else if(_deskDocIdx < 0) _deskDocIdx = Math.max(0, info.findIndex(x => x.pending.length));    // 처음 열면 판단 남은 첫 문서
+  if(_deskDocIdx >= D.docs.length) _deskDocIdx = 0;
+  const d = D.docs[_deskDocIdx], cur = info[_deskDocIdx];
+  _deskDocId = d ? d.doc_id : null;
+  const dots = info.map((x, k) => `<button class="dv-dot${x.pending.length ? " todo" : " ok"}${k === _deskDocIdx ? " on" : ""}"
+      title="${esc(D.docs[k].doc_id)} · ${x.pending.length ? "판단 " + x.pending.length + "개" : "정리됨"}" onclick="deskGo(${k})"></button>`).join("");
+  const box = (i, mine) => deskBox(d, i, mine);
+  const viewer = !d ? "" : `<div class="dv">
+    <div class="dv-doc">
+      <div class="dv-nav">
+        <button class="btn-reset dv-arrow" onclick="deskGo(_deskDocIdx-1)" ${_deskDocIdx ? "" : "disabled"} aria-label="이전 문서">◀</button>
+        <div class="dv-title"><b>${esc(d.doc_id)}</b> <span>${esc(d.doc_type)}</span>
+          <small>문서 ${_deskDocIdx + 1} / ${D.docs.length} · ${cur.pending.length ? `판단 <b>${cur.pending.length}</b>개 남음` : "✓ 정리됨"} · 전체 판단 ${pendingIds}개 남음</small></div>
+        <button class="btn-reset dv-arrow" onclick="deskGo(_deskDocIdx+1)" ${_deskDocIdx < D.docs.length - 1 ? "" : "disabled"} aria-label="다음 문서">▶</button>
+      </div>
+      <div class="dv-people">함께 나온 사람 ${d.rows.map(r => deskDot(D.cards.find(x => x.letter === r.letter).key)).join(" ")}
+        ${d.people.map(p => `<span class="pp">${esc(deskPerson(p))}</span>`).join("")}</div>
+      <div class="txt dv-txt">${deskLinesMark(d)}</div>
+      <div class="dv-dots">${dots}</div>
+      <div class="dv-help">← → 키로도 넘길 수 있어요 · 노란 줄 = ${esc(D.name)}이(가) 나온 줄</div>
+    </div>
+    <div class="dv-side">
+      <div class="dv-side-h">이 문서에서 정할 것</div>
+      <div id="deskBar"></div>
+      ${cur.mine.length ? cur.mine.map(i => box(i, true)).join("") : '<div class="dv-empty">이 이름과 이어진 식별자가 없어요.</div>'}
+      ${cur.other.length ? `<button class="desk-link" style="margin:4px 2px" onclick="_deskShowOther=!_deskShowOther;renderDesk()">${_deskShowOther ? "다른 사람 식별자 접기" : `다른 사람 식별자 ${cur.other.length}개 보기`}</button>
+        ${_deskShowOther ? cur.other.map(i => box(i, false)).join("") : ""}` : ""}
+      ${cur.pending.length === 0 && pendingIds ? `<button class="btn-primary" style="width:100%;margin-top:8px" onclick="deskGoNextTodo()">판단 남은 다음 문서로 ▶</button>` : ""}
+    </div>
+  </div>`;
   document.getElementById("deskRight").innerHTML =
     `<h3 style="margin:0 0 10px;font-family:'Noto Sans KR'">${esc(D.name)} <small style="font-size:13px;color:var(--ink2);font-weight:400">후보 ${D.cards.length}명 · 문서 ${D.docs.length}건</small>
        <button class="btn-reset" style="margin-left:8px;padding:4px 10px;font-size:12.5px" onclick="switchTokenTab('history')">정리 기록 보기</button></h3>
      ${deskGuide(D, pendingIds)}
-     ${cards}<div id="deskMergeBar"></div>${docs}<div id="deskBar"></div>`;
+     ${cards}<div id="deskMergeBar"></div>${viewer || '<div id="deskBar"></div>'}`;
   if(checked.size) deskMergeBar();                                                // 펼치기·접기 뒤에도 합치기 바 유지
   if(_deskPick) renderDeskBar();
 }
@@ -1534,7 +1613,7 @@ function deskGuide(D, pendingIds){                                              
   } else if(open.length){
     tips.push(`같은 이름의 다른 후보가 없어요. 이 사람으로 맞으면 <b>별개 인물로 확정</b>을 눌러 정리를 끝내세요.`);
   }
-  if(pendingIds) tips.push(`주인을 정해야 하는 식별자 <b>${pendingIds}개</b>: 펼쳐진 문서의 노란 칩을 보세요.`);
+  if(pendingIds) tips.push(`주인을 정해야 하는 식별자 <b>${pendingIds}개</b>: 가운데 문서를 넘기면서 오른쪽 상자에서 주인을 골라 주세요.`);
   if(!tips.length) return '<div class="desk-bar" style="position:static;margin:0 0 12px;border-color:var(--ok)">✓ 이 이름은 더 정할 게 없어요.</div>';
   return `<div class="desk-bar" style="position:static;margin:0 0 12px;border-color:#e0b64a"><b>판단할 것</b>${tips.map(t => `<div class="why" style="font-size:13.5px;color:var(--ink)">· ${t}</div>`).join("")}</div>`;
 }
@@ -1547,8 +1626,12 @@ function deskLine(d, tok){                                                     /
 async function deskPreview(docId, ident, sel){
   const target = sel.value;
   if(!target){ _deskPick = null; document.getElementById("deskBar").innerHTML = ""; return; }
+  return deskPickTo(docId, ident, target, sel.options[sel.selectedIndex].text);
+}
+
+async function deskPickTo(docId, ident, target, labelText){                       // 상자 버튼·선택 상자 공통: 미리보기 만들기
   const [nameToken, key] = target.split("|");
-  const label = sel.options[sel.selectedIndex].text.replace(/^[A-Z]\. /, "");   // 선택 상자에 보인 이름표 그대로
+  const label = String(labelText || "").replace(/^[A-Z]\. /, "");                // 보이는 이름표 그대로
   const body = {name_token: nameToken, identifier: ident, target_key: key, origin_doc: docId};
   const res = await fetch("/api/admin/person-desk/attach-preview", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)});
   const data = await res.json().catch(() => ({}));
