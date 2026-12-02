@@ -1157,7 +1157,8 @@ const DESK_ROLE = {customer:"고객", employee:"직원", unknown:"미확인", ma
 let _deskNames = [], _deskCur = null, _deskData = null, _deskRaw = {}, _deskPick = null, _deskJust = null;
 const _deskOpen = new Set();                                                      // 직접 펼친 문서
 const _deskSel = new Set();
-let _deskBulkUndo = false;                                                        // 방금 일괄 확정을 했는지                                                       // 한 번에 확정하려고 고른 이름 토큰
+let _deskBulkUndo = false;
+let _deskShowDone = false, _deskShowDocs = false;                                // 확정 후보 카드·정리 끝난 문서 펼침 여부                                                        // 방금 일괄 확정을 했는지                                                       // 한 번에 확정하려고 고른 이름 토큰
 let _deskConfirmKey = null;                                                       // 별개 확정 메모칸을 연 후보   // _deskJust: 방금 붙인 칩
 
 function deskLabel(t){ const m = /^<([A-Z_]+)_[0-9a-f]+>$/.exec(t||""); return m ? m[1] : ""; }
@@ -1371,6 +1372,7 @@ async function deskConfirmBulk(){
 }
 
 async function openDeskName(token){
+  if(token !== _deskCur){ _deskShowDone = false; _deskShowDocs = false; }         // 다른 이름이면 접힌 상태로 시작
   _deskCur = token; _deskPick = null; _deskJust = null; _deskConfirmKey = null; _deskOpen.clear(); renderDeskNames();        // 다른 이름을 열면 표시 초기화
   const right = document.getElementById("deskRight");
   right.innerHTML = '<div class="desk-empty">불러오는 중…</div>';
@@ -1411,7 +1413,8 @@ function deskText(d){                                                           
 
 function renderDesk(){
   const D = _deskData; if(!D) return;
-  const cards = D.cards.map(c => {
+  const checked = new Set([...document.querySelectorAll(".desk-mergeck:checked")].map(x => x.value));   // 다시 그려도 합치기 체크 유지
+  const cardHtml = c => {
     const byLab = {}; c.identifiers.forEach(i => (byLab[i.label] = byLab[i.label] || []).push(i.token));
     const labs = [...new Set([...DESK_SLOTS, ...Object.keys(byLab)])];
     return `<div class="desk-card" style="border-color:${deskColor(c.letter)}">
@@ -1423,7 +1426,7 @@ function renderDesk(){
       <div class="row"><b>문서</b><span>${c.docs.length > 4 ? `${c.docs.slice(0,4).map(esc).join(", ")} 외 ${c.docs.length-4}건` : c.docs.map(esc).join(", ")}</span></div>
       <div class="state" title="규칙 판정: ${esc((c.rules||[]).join(", ") || "-")}">${deskState(c)}</div>
       <div style="display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap">
-        <label style="font-size:12.5px;display:flex;gap:4px;align-items:center"><input type="checkbox" class="desk-mergeck" value="${esc(c.key)}" onchange="deskMergeBar()" style="width:auto;margin:0"> 합치기 선택</label>
+        <label style="font-size:12.5px;display:flex;gap:4px;align-items:center"><input type="checkbox" class="desk-mergeck" value="${esc(c.key)}" onchange="deskMergeBar()" style="width:auto;margin:0"${checked.has(c.key) ? " checked" : ""}> 합치기 선택</label>
         ${c.reg_id ? "" : `<button class="btn-reset" style="padding:4px 10px" onclick="deskConfirmAsk('${esc(c.key)}')">별개 인물로 확정</button>`}
       </div>
       ${_deskConfirmKey === c.key ? `<div style="margin-top:8px;padding:8px;border:1px dashed var(--line);border-radius:8px;background:var(--bg)">
@@ -1434,13 +1437,22 @@ function renderDesk(){
           <button class="btn-primary" style="padding:4px 12px" onclick="deskConfirm('${esc(c.key)}')">확정</button>
         </div></div>` : ""}
     </div>`;
-  }).join("");
+  };
+  const todo = D.cards.filter(c => !c.reg_id), done = D.cards.filter(c => c.reg_id);   // 정할 후보 / 확정된 후보
+  const doneChips = done.map(c => `<label class="done-chip" title="합치기에 넣으려면 체크">
+      <input type="checkbox" class="desk-mergeck" value="${esc(c.key)}" onchange="deskMergeBar()"${checked.has(c.key) ? " checked" : ""}>
+      <span class="desk-letter" style="background:${deskColor(c.letter)}">${c.letter}</span>${esc(deskCand(c.key, false))}</label>`).join("");
+  const cards = (todo.length ? `<div class="desk-sec todo">정할 후보 ${todo.length}명</div><div class="desk-cards">${todo.map(cardHtml).join("")}</div>`
+                             : `<div class="desk-sec ok">정할 후보가 없어요. 모두 확정됐어요.</div>`)
+    + (done.length ? `<div class="desk-sec">확정됨 ${done.length}명
+          <button class="desk-link" onclick="_deskShowDone=!_deskShowDone;renderDesk()">${_deskShowDone ? "카드 접기" : "카드로 펼치기"}</button></div>
+        ${_deskShowDone ? `<div class="desk-cards">${done.map(cardHtml).join("")}</div>` : `<div class="done-chips">${doneChips}</div>`}` : "");
   const opts = (i) => D.cards.map(c => `<option value="${esc(D.token)}|${esc(c.key)}"${i.owner_letters.length === 1 && i.owner_letters[0] === c.letter ? " selected" : ""}>${c.letter}. ${esc(deskCand(c.key, false))}</option>`).join("");   // 이미 주인이 있으면 그 후보가 선택된 채로
   const otherOpts = d => d.people.length                                         // 같은 문서에 나온 다른 이름의 사람
     ? `<optgroup label="이 문서의 다른 사람">${d.people.map(p =>
         `<option value="${esc(p.name_token)}|${esc(p.key)}">${esc(deskPerson(p))} · ${esc(d.doc_id)}</option>`).join("")}</optgroup>` : "";
   let pendingIds = 0;                                                             // 주인을 판단해야 하는 식별자 수
-  const docs = D.docs.map(d => {
+  const docList = D.docs.map(d => {
     const rows = d.rows.map(r => {
       const c = D.cards.find(x => x.letter === r.letter);
       return `<span style="display:inline-flex;gap:4px;align-items:center;margin-left:6px">${deskDot(c.key)}</span>`;
@@ -1464,17 +1476,24 @@ function renderDesk(){
     pendingIds += docPending;
     const open = docPending > 0 || _deskOpen.has(d.doc_id) || (_deskJust && _deskJust.doc === d.doc_id);   // 판단할 게 있거나 직접 펼친 문서만 펼침
     const badge = docPending ? `<span class="own none">판단할 식별자 ${docPending}개</span>` : '<span class="own" style="background:#e6f4ed;color:#2d7a50">✓ 정리할 것 없음</span>';
-    return `<div class="desk-doc" id="deskdoc-${d.doc_id}">
+    const ___html = `<div class="desk-doc" id="deskdoc-${d.doc_id}">
       <div class="hd" style="cursor:pointer" onclick="deskToggle('${esc(d.doc_id)}')"><span class="no">${open ? "▾" : "▸"} ${d.no}</span><b>${esc(d.doc_id)}</b><span>${esc(d.doc_type)}</span>${badge}
         <span class="desk-people" onclick="event.stopPropagation()">함께 나온 사람 ${rows}${d.people.map(p =>
           `<span class="pp">${esc(deskPerson(p))}</span>`).join("")}</span></div>
       ${open ? `<div class="idents">${idents}</div><div class="txt">${deskText(d)}</div>` : ""}</div>`;
-  }).join("");
+    return {html: ___html, open};
+  });
+  const busyDocs = docList.filter(x => x.open), calmDocs = docList.filter(x => !x.open);   // 볼 문서 / 정리 끝난 문서
+  const docs = busyDocs.map(x => x.html).join("")
+    + (calmDocs.length ? `<div class="desk-sec">${busyDocs.length ? "정리할 것 없는 문서" : "문서"} ${calmDocs.length}건${busyDocs.length ? "" : " 모두 정리됨"}
+          <button class="desk-link" onclick="_deskShowDocs=!_deskShowDocs;renderDesk()">${_deskShowDocs ? "접기" : "펼치기"}</button></div>
+        ${_deskShowDocs ? calmDocs.map(x => x.html).join("") : ""}` : "");
   document.getElementById("deskRight").innerHTML =
     `<h3 style="margin:0 0 10px;font-family:'Noto Sans KR'">${esc(D.name)} <small style="font-size:13px;color:var(--ink2);font-weight:400">후보 ${D.cards.length}명 · 문서 ${D.docs.length}건</small>
        <button class="btn-reset" style="margin-left:8px;padding:4px 10px;font-size:12.5px" onclick="switchTokenTab('history')">정리 기록 보기</button></h3>
      ${deskGuide(D, pendingIds)}
-     <div class="desk-cards">${cards}</div><div id="deskMergeBar"></div>${docs}<div id="deskBar"></div>`;
+     ${cards}<div id="deskMergeBar"></div>${docs}<div id="deskBar"></div>`;
+  if(checked.size) deskMergeBar();                                                // 펼치기·접기 뒤에도 합치기 바 유지
   if(_deskPick) renderDeskBar();
 }
 

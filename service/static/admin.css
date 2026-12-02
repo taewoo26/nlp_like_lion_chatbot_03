@@ -417,3 +417,13 @@ main{overflow-y:auto;padding:28px 32px 40px;position:relative}
 .admin-toast.info{background:var(--ink)}
 .admin-toast .toast-retry{font:inherit;font-size:12px;padding:3px 10px;border-radius:999px;border:1px solid rgba(255,255,255,.5);background:transparent;color:#fff;cursor:pointer;margin-left:4px}
 .admin-toast .toast-retry:hover{background:rgba(255,255,255,.2)}
+
+/* 인물 정리: 정할 것만 크게, 끝난 것은 접어 두기 */
+.desk-sec{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--ink2);margin:14px 0 8px}
+.desk-sec.todo{color:#8a5a00;font-weight:700}
+.desk-sec.ok{color:#2d7a50;font-weight:700}
+.desk-link{border:none;background:none;color:var(--cap);font:inherit;font-size:12.5px;cursor:pointer;padding:0;text-decoration:underline;text-underline-offset:3px}
+.done-chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px}
+.done-chip{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;font-size:13px;padding:4px 10px 4px 6px;border:1px solid var(--line);border-radius:99px;background:#eef6f1;cursor:pointer}
+.done-chip input{width:auto;margin:0}
+.done-chip .desk-letter{width:20px;height:20px;font-size:11px}
