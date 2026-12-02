@@ -193,14 +193,17 @@ def region_prefix(address):
 #   - 번호를 정하지 않은 코드(평가 스크립트·테스트)는 예전처럼 HMAC_KEY 를 쓴다.
 #   - HMAC_KEY 는 HMAC_KEY_VERSION 번(기본 1) 키다. 교체 전 .env 를 그대로 쓰면 HMAC_KEY = 1번 키.
 #     교체를 마치면(tools/rotate_hmac.py --finish) HMAC_KEY 를 새 키로, HMAC_KEY_VERSION 을 새 번호로 바꾼다.
-#   - 환경변수에 HMAC_KEY_V{n} 이 없으면 .env 파일을 다시 읽는다: 켜져 있는 서버가 재시작 없이 새 키를 찾는다.
+#   - 환경변수에 HMAC_KEY_V{n} 이 없으면 키 파일(config.KEY_FILE: HMAC_KEY_FILE, 없으면 .env)을 다시 읽는다:
+#     켜져 있는 서버가 재시작 없이 새 키를 찾는다.
 _KEY_VERSION = contextvars.ContextVar("hmac_key_version", default=None)
 
 
 def _env_file_value(name):
-    """.env 파일에서 다시 읽는다. 찾으면 이 프로세스 환경에도 넣어 다음부터는 파일을 읽지 않는다."""
+    """키 파일에서 다시 읽는다. 찾으면 이 프로세스 환경에도 넣어 다음부터는 파일을 읽지 않는다."""
     from dotenv import dotenv_values
-    value = dotenv_values(config.ROOT / ".env").get(name)
+    if not config.KEY_FILE.is_file():
+        return None
+    value = dotenv_values(config.KEY_FILE).get(name)
     if value:
         os.environ[name] = value
     return value
@@ -214,7 +217,7 @@ def key_for(version):
     if not raw and version == int(config.env("HMAC_KEY_VERSION") or 1):
         raw = config.HMAC_KEY
     if not raw or not raw.strip():
-        raise RuntimeError(f"HMAC 키 {version}번이 없습니다. .env 에 HMAC_KEY_V{version} 을 넣으세요.")
+        raise RuntimeError(f"HMAC 키 {version}번이 없습니다. 키 파일({config.KEY_FILE})에 HMAC_KEY_V{version} 을 넣으세요.")
     return raw.encode()
 
 
@@ -252,7 +255,8 @@ def _key():
     if version is not None:
         return key_for(version)
     if not config.HMAC_KEY or not config.HMAC_KEY.strip():
-        raise RuntimeError("HMAC_KEY 가 비어 있습니다. .env 에 팀 공통 키를 넣으세요 (openssl rand -hex 32).")
+        raise RuntimeError(f"HMAC_KEY 가 비어 있습니다. 키 파일({config.KEY_FILE})에 HMAC_KEY 를 넣으세요 "
+                           "(python -c \"import secrets; print(secrets.token_hex(32))\").")
     return config.HMAC_KEY.encode()
 
 

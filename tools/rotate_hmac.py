@@ -1,10 +1,12 @@
 """HMAC 키 교체 (재키잉). 설계 문서 'HMAC 키 교체 설계안' 2단계 T9~T11.
 
     python -m tools.rotate_hmac --status     # 키 번호 상태
-    python -m tools.rotate_hmac --prepare    # 새 키 생성 → .env 에 HMAC_KEY_V{n} 추가, key_state 에 pending 등록
+    python -m tools.rotate_hmac --prepare    # 새 키 생성 → 키 파일에 HMAC_KEY_V{n} 추가, key_state 에 pending 등록
     python -m tools.rotate_hmac --dry-run    # DB 변경 없음: 대응표·충돌 검사·바뀔 행 수
     python -m tools.rotate_hmac --apply      # 한 트랜잭션: 토큰 치환 → 검증 → 활성 번호 전환 → 커밋
-    python -m tools.rotate_hmac --finish     # .env 정리(옛 키 삭제, HMAC_KEY = 새 키) + 문서 메타 파일 재생성
+    python -m tools.rotate_hmac --finish     # 키 파일 정리(옛 키 삭제, HMAC_KEY = 새 키) + 문서 메타 파일 재생성
+
+키 파일: .env 의 HMAC_KEY_FILE (레포 밖 권장). 없으면 .env 자체 (starter/config.KEY_FILE).
 
 원리: vault.token_map 에 (label, normalized) 가 있으므로 탐지·임베딩을 다시 하지 않고 새 키로 토큰만 다시 계산한다.
   옛 키는 쓰지 않는다(유출된 키 없이도 교체할 수 있다). 전화번호 끝자리 토큰도 정규화 값에서 다시 만든다.
@@ -32,7 +34,7 @@ from starter import config, db, pii_pipeline
 TOKEN_RE = re.compile(r"<([A-Z][A-Z_]*)_[0-9a-f]{8,}>")
 PG_TOKEN = r"<[A-Z][A-Z_]*_[0-9a-f]{8,}>"
 TAIL_PREFIX = "<PHONE_TAIL_"
-ENV_PATH = config.ROOT / ".env"
+ENV_PATH = config.KEY_FILE                       # 키를 쓰고 지우는 파일 (HMAC_KEY_FILE, 없으면 .env)
 
 
 class RekeyError(RuntimeError):
@@ -78,7 +80,7 @@ def remap_clues(clues, m, tail_of):
 
 
 def edit_env_text(text, set_vals=None, remove=()):
-    """.env 내용에서 줄 단위로 값 바꾸기·지우기·추가. 주석과 다른 줄은 그대로 둔다."""
+    """키 파일(.env 형식) 내용에서 줄 단위로 값 바꾸기·지우기·추가. 주석과 다른 줄은 그대로 둔다."""
     set_vals, remove = dict(set_vals or {}), set(remove)
     newline = "\r\n" if "\r\n" in text else "\n"
     out, seen = [], set()
@@ -97,9 +99,11 @@ def edit_env_text(text, set_vals=None, remove=()):
 
 
 def write_env(set_vals=None, remove=()):
-    """.env 를 임시 파일에 쓴 뒤 바꿔치기 (중간에 끊겨도 반쯤 쓴 .env 가 남지 않게)."""
+    """키 파일을 임시 파일에 쓴 뒤 바꿔치기 (중간에 끊겨도 반쯤 쓴 파일이 남지 않게)."""
+    if not ENV_PATH.is_file():
+        raise RekeyError(f"키 파일이 없습니다: {ENV_PATH}")
     raw = ENV_PATH.read_bytes().decode("utf-8")
-    tmp = ENV_PATH.with_name(".env.rotate.tmp")
+    tmp = ENV_PATH.with_name(ENV_PATH.name + ".rotate.tmp")
     tmp.write_bytes(edit_env_text(raw, set_vals, remove).encode("utf-8"))
     os.replace(tmp, ENV_PATH)
     for k, v in (set_vals or {}).items():                    # 이 프로세스에도 바로 반영
@@ -137,7 +141,13 @@ def status():
     with db.reset_conn() as conn, conn.cursor() as cur:
         rows = key_rows(cur)
         conn.rollback()
-    print(f"{'번호':>4} {'상태':8} {'fingerprint':16}  {'이 PC .env 에 키':14} 활성화 / 폐기 시각")
+    print(f"키 파일: {ENV_PATH}" + ("" if os.getenv("HMAC_KEY_FILE") else "  (HMAC_KEY_FILE 없음 → .env)"))
+    if os.getenv("HMAC_KEY_FILE"):                         # 옮긴 뒤 .env 에 키 줄이 남아 있으면 .env 값이 먼저 쓰인다
+        from dotenv import dotenv_values
+        left = sorted(k for k in dotenv_values(config.ROOT / ".env") if k == "HMAC_KEY" or k.startswith("HMAC_KEY_V"))
+        if left:
+            print(f"  ★ .env 에 키 줄이 남아 있습니다 ({', '.join(left)}). 키 파일로 옮기고 .env 에서는 지우세요.")
+    print(f"{'번호':>4} {'상태':8} {'fingerprint':16}  {'키 파일에 키':14} 활성화 / 폐기 시각")
     for v, st, fp, created, activated, retired in rows:
         mine = "있음" if has_key(v) else "없음"
         if fp and has_key(v) and pii_pipeline.key_fingerprint(v) != fp:
@@ -155,7 +165,7 @@ def prepare():
                         (pii_pipeline.key_fingerprint(active), active))
         if pending is not None:
             if not has_key(pending):
-                raise RekeyError(f"{pending}번이 pending 인데 .env 에 HMAC_KEY_V{pending} 이 없습니다.")
+                raise RekeyError(f"{pending}번이 pending 인데 키 파일에 HMAC_KEY_V{pending} 이 없습니다.")
             conn.commit()
             print(f"이미 준비된 키가 있습니다: {pending}번 (fingerprint {pii_pipeline.key_fingerprint(pending)})")
             return pending
@@ -165,8 +175,8 @@ def prepare():
         cur.execute("INSERT INTO policy.key_state (version, fingerprint, status) VALUES (%s, %s, 'pending')",
                     (new_version, fp))
         conn.commit()
-    print(f"새 키 준비: {new_version}번 (fingerprint {fp}) → .env 에 HMAC_KEY_V{new_version} 추가, 상태 pending")
-    print("켜져 있는 웹 서버는 재시작 없이 첫 사용 때 .env 에서 새 키를 읽습니다.")
+    print(f"새 키 준비: {new_version}번 (fingerprint {fp}) → {ENV_PATH} 에 HMAC_KEY_V{new_version} 추가, 상태 pending")
+    print("켜져 있는 웹 서버는 재시작 없이 첫 사용 때 키 파일에서 새 키를 읽습니다.")
     return new_version
 
 
@@ -351,7 +361,7 @@ def apply():
                                "seconds": {k: round(v, 3) for k, v in times.items()}},
                               ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"기록: {out}")
-    print("다음: 비교(tools.rekey_baseline) 후 --finish 로 .env 의 옛 키를 지우세요.")
+    print("다음: 비교(tools.rekey_baseline) 후 --finish 로 키 파일의 옛 키를 지우세요.")
 
 
 def finish():
@@ -362,12 +372,13 @@ def finish():
     if pending is not None:
         raise RekeyError(f"{pending}번이 아직 pending 입니다. --apply 를 먼저 실행하세요.")
     if not has_key(active):
-        raise RekeyError(f".env 에 활성 키(HMAC_KEY_V{active})가 없습니다.")
+        raise RekeyError(f"키 파일에 활성 키(HMAC_KEY_V{active})가 없습니다.")
     retired = [r[0] for r in rows if r[1] == "retired"]
     new_key = pii_pipeline.key_for(active).decode()
     write_env({"HMAC_KEY": new_key, "HMAC_KEY_VERSION": active},
               remove=[f"HMAC_KEY_V{v}" for v in retired])
-    print(f".env 정리: HMAC_KEY = {active}번 키, HMAC_KEY_VERSION={active}, 옛 키 삭제 {retired or '없음'}")
+    print(f"키 파일 정리({ENV_PATH}): HMAC_KEY = {active}번 키, HMAC_KEY_VERSION={active}, "
+          f"옛 키 삭제 {retired or '없음'}")
     print("문서 메타데이터 파일 다시 만들기 (python -m starter.doc_meta) …")
     subprocess.run([sys.executable, "-m", "starter.doc_meta"], check=True, cwd=config.ROOT)
     stale = sorted(p.name for pat in ("pseudo_*.jsonl", "person_resolution_*.json", "ingest_checkpoint_*.json")
