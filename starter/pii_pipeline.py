@@ -243,6 +243,14 @@ def activate_key(version):
     _KEY_VERSION.set(int(version))
 
 
+def forget_keys(versions):
+    """폐기한 번호의 키를 이 프로세스 메모리에서 지운다 (키 파일 정리 뒤 서버 안에서 부른다, 관리자 화면 키 교체).
+    HMAC_KEY(번호 없는 키)도 키 파일 정리 결과(지금 활성 키)로 다시 맞춘다."""
+    for v in versions:
+        os.environ.pop(f"HMAC_KEY_V{int(v)}", None)
+    config.HMAC_KEY = os.getenv("HMAC_KEY", "")
+
+
 def key_fingerprint(version=None):
     """키 식별값 = sha256(키) 앞 16자리 (ingest 체크포인트, policy.key_state 와 같은 방식).
     version=None 이면 지금 맥락의 키."""

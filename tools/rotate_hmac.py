@@ -14,6 +14,8 @@
 접속: RESET_DSN(app_reset). 적재와 같은 잠금(advisory lock)을 잡으므로 교체 중 적재·업로드는 기다린다.
   검색은 REPEATABLE READ 스냅숏으로 커밋 전 데이터를 계속 읽는다 (starter/chat.answer).
 키 값은 화면·로그·결과 파일에 남기지 않는다 (fingerprint = sha256 앞 16자리만).
+기록: 단계마다 audit.key_rotation_log 에 1행 (infra/init/10_key_rotation_log.sql). 관리자 화면(service/key_rotation.py)도
+  같은 함수를 부른다. 함수는 결과 dict 를 돌려주고, 출력은 CLI(main)만 한다.
 한계: 행을 파이썬으로 읽어 고쳐 쓰므로 수천 건 규모용이다. 그 이상은 SQL 일괄 치환이 필요하다.
 """
 import argparse
@@ -137,47 +139,90 @@ def has_key(version):
         return False
 
 
+LOG_SQL = """INSERT INTO audit.key_rotation_log
+    (step, actor, from_version, to_version, fingerprint, rows_changed, seconds, result, error_summary)
+    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)"""
+
+
+def log_step(cur, step, actor, result, from_v=None, to_v=None, fp=None, rows=None, seconds=None, error=None):
+    """교체 이력 1행. cur 의 트랜잭션에 함께 들어간다 (prepare·apply 는 교체와 같은 커밋)."""
+    cur.execute(LOG_SQL, (step, actor, from_v, to_v, fp, Jsonb(rows or {}),
+                          Jsonb({k: round(v, 3) for k, v in (seconds or {}).items()}), result,
+                          (error or "")[:500] or None))
+
+
+def log_separately(step, actor, result, **kw):
+    """따로 연결해 1행 남긴다 (실패 기록, dry_run·finish). 기록이 안 되면 그 사유를 돌려준다 (단계 결과는 그대로)."""
+    try:
+        with db.reset_conn() as conn, conn.cursor() as cur:
+            log_step(cur, step, actor, result, **kw)
+        return None
+    except Exception as exc:                                 # 표가 없거나 DB 문제: 단계 자체를 실패로 바꾸지 않는다
+        return f"교체 이력 기록 실패: {type(exc).__name__}: {exc}"
+
+
+def _error_text(exc):
+    return f"{type(exc).__name__}: {exc}"
+
+
 def status():
+    """키 번호 상태. 키 값은 돌려주지 않는다 (있는지, fingerprint 가 맞는지만)."""
     with db.reset_conn() as conn, conn.cursor() as cur:
         rows = key_rows(cur)
         conn.rollback()
-    print(f"키 파일: {ENV_PATH}" + ("" if os.getenv("HMAC_KEY_FILE") else "  (HMAC_KEY_FILE 없음 → .env)"))
+    leftover = []
     if os.getenv("HMAC_KEY_FILE"):                         # 옮긴 뒤 .env 에 키 줄이 남아 있으면 .env 값이 먼저 쓰인다
         from dotenv import dotenv_values
-        left = sorted(k for k in dotenv_values(config.ROOT / ".env") if k == "HMAC_KEY" or k.startswith("HMAC_KEY_V"))
-        if left:
-            print(f"  ★ .env 에 키 줄이 남아 있습니다 ({', '.join(left)}). 키 파일로 옮기고 .env 에서는 지우세요.")
-    print(f"{'번호':>4} {'상태':8} {'fingerprint':16}  {'키 파일에 키':14} 활성화 / 폐기 시각")
+        leftover = sorted(k for k in dotenv_values(config.ROOT / ".env") if k == "HMAC_KEY" or k.startswith("HMAC_KEY_V"))
+    out = []
     for v, st, fp, created, activated, retired in rows:
-        mine = "있음" if has_key(v) else "없음"
-        if fp and has_key(v) and pii_pipeline.key_fingerprint(v) != fp:
-            mine = "있음(★다른 키)"
-        print(f"{v:>4} {st:8} {fp or '(미확인)':16}  {mine:14} {activated or '-'} / {retired or '-'}")
+        mine = has_key(v)
+        out.append({"version": v, "status": st, "fingerprint": fp, "has_key": mine,
+                    "key_mismatch": bool(fp and mine and pii_pipeline.key_fingerprint(v) != fp),
+                    "created_at": created, "activated_at": activated, "retired_at": retired})
+    return {"key_file": str(ENV_PATH), "key_file_set": bool(os.getenv("HMAC_KEY_FILE")),
+            "env_leftover": leftover, "versions": out}
 
 
-def prepare():
+def history(limit=20):
+    """최근 교체 이력 (새것부터)."""
     with db.reset_conn() as conn, conn.cursor() as cur:
-        rows = key_rows(cur, lock=True)
-        active, pending = versions(rows)
-        fp_active = {r[0]: r[2] for r in rows}[active]
-        if fp_active is None and has_key(active):             # 교체 전 1번: 지금 키의 fingerprint 를 적어 둔다
-            cur.execute("UPDATE policy.key_state SET fingerprint = %s WHERE version = %s",
-                        (pii_pipeline.key_fingerprint(active), active))
-        if pending is not None:
-            if not has_key(pending):
-                raise RekeyError(f"{pending}번이 pending 인데 키 파일에 HMAC_KEY_V{pending} 이 없습니다.")
-            conn.commit()
-            print(f"이미 준비된 키가 있습니다: {pending}번 (fingerprint {pii_pipeline.key_fingerprint(pending)})")
-            return pending
-        new_version = max(r[0] for r in rows) + 1
-        write_env({f"HMAC_KEY_V{new_version}": secrets.token_hex(32)})   # 키 값은 출력하지 않는다
-        fp = pii_pipeline.key_fingerprint(new_version)
-        cur.execute("INSERT INTO policy.key_state (version, fingerprint, status) VALUES (%s, %s, 'pending')",
-                    (new_version, fp))
-        conn.commit()
-    print(f"새 키 준비: {new_version}번 (fingerprint {fp}) → {ENV_PATH} 에 HMAC_KEY_V{new_version} 추가, 상태 pending")
-    print("켜져 있는 웹 서버는 재시작 없이 첫 사용 때 키 파일에서 새 키를 읽습니다.")
-    return new_version
+        cur.execute("SELECT created_at, step, actor, from_version, to_version, fingerprint, rows_changed, seconds, "
+                    "result, error_summary FROM audit.key_rotation_log ORDER BY log_id DESC LIMIT %s", (limit,))
+        cols = [d.name for d in cur.description]
+        rows = [dict(zip(cols, r)) for r in cur.fetchall()]
+        conn.rollback()
+    return rows
+
+
+def prepare(actor="cli"):
+    """새 키를 만들어 키 파일에 넣고 pending 으로 등록. 이미 pending 이 있으면 그 번호를 돌려준다."""
+    try:
+        with db.reset_conn() as conn, conn.cursor() as cur:
+            rows = key_rows(cur, lock=True)
+            active, pending = versions(rows)
+            fp_active = {r[0]: r[2] for r in rows}[active]
+            if fp_active is None and has_key(active):         # 교체 전 1번: 지금 키의 fingerprint 를 적어 둔다
+                cur.execute("UPDATE policy.key_state SET fingerprint = %s WHERE version = %s",
+                            (pii_pipeline.key_fingerprint(active), active))
+            if pending is not None:
+                if not has_key(pending):
+                    raise RekeyError(f"{pending}번이 pending 인데 키 파일에 HMAC_KEY_V{pending} 이 없습니다.")
+                conn.commit()
+                return {"from": active, "version": pending, "fingerprint": pii_pipeline.key_fingerprint(pending),
+                        "already": True}
+            new_version = max(r[0] for r in rows) + 1
+            write_env({f"HMAC_KEY_V{new_version}": secrets.token_hex(32)})   # 키 값은 출력하지 않는다
+            fp = pii_pipeline.key_fingerprint(new_version)
+            cur.execute("INSERT INTO policy.key_state (version, fingerprint, status) VALUES (%s, %s, 'pending')",
+                        (new_version, fp))
+            log_step(cur, "prepare", actor, "success", from_v=active, to_v=new_version, fp=fp)
+            # 키 파일에는 이미 썼다. 이 커밋이 실패하면 키 파일에 쓰이지 않은 번호의 키가 남지만,
+            # key_state 에 없는 번호라 쓰이지 않고 다음 prepare 가 같은 번호로 덮어쓴다.
+        return {"from": active, "version": new_version, "fingerprint": fp, "already": False}
+    except Exception as exc:
+        log_separately("prepare", actor, "failed", error=_error_text(exc))
+        raise
 
 
 # ---------------------------------------------------------------- 계획 (대응표 + 바뀔 행)
@@ -240,19 +285,27 @@ def summarize(plan):
             "doc_meta": len(plan["doc_meta"]), "phone_tail": len(plan["tail_of"])}
 
 
-def dry_run():
+def dry_run(actor="cli"):
+    """DB 를 바꾸지 않고 대응표·충돌 검사·바뀔 행 수를 계산한다."""
     t0 = time.perf_counter()
-    with db.reset_conn() as conn, conn.cursor() as cur:
-        active, pending = versions(key_rows(cur))
-        if pending is None:
-            raise RekeyError("준비된 키가 없습니다. 먼저 --prepare 를 실행하세요.")
-        plan = build_plan(cur, pending)
-        conn.rollback()
-    print(f"교체 예정: {active}번 → {pending}번 (DB 변경 없음)")
-    print(f"검사: 대응 누락 0 · 새 토큰 충돌 0 · 기존 토큰과 겹침 0")
-    print(f"바뀔 행: {summarize(plan)}")
-    print(f"전체 행: {plan['rows']}")
-    print(f"계산 시간: {time.perf_counter() - t0:.2f}초")
+    active = pending = None
+    try:
+        with db.reset_conn() as conn, conn.cursor() as cur:
+            active, pending = versions(key_rows(cur))
+            if pending is None:
+                raise RekeyError("준비된 키가 없습니다. 먼저 새 키를 준비하세요 (--prepare).")
+            plan = build_plan(cur, pending)
+            conn.rollback()
+    except Exception as exc:
+        log_separately("dry_run", actor, "failed", from_v=active, to_v=pending, error=_error_text(exc))
+        raise
+    result = {"from": active, "to": pending, "fingerprint": pii_pipeline.key_fingerprint(pending),
+              "rows_changed": summarize(plan), "rows_total": plan["rows"],
+              "seconds": {"계산": time.perf_counter() - t0}}
+    result["log_warning"] = log_separately("dry_run", actor, "success", from_v=active, to_v=pending,
+                                           fp=result["fingerprint"], rows=result["rows_changed"],
+                                           seconds=result["seconds"])
+    return result
 
 
 # ---------------------------------------------------------------- 실행
@@ -309,83 +362,128 @@ def verify(cur, plan, new_version):
         raise RekeyError("검증 실패 → 롤백: " + "; ".join(bad))
 
 
-def apply():
+APPLY_STEPS = ("잠금 대기", "대응표·계획", "치환", "검증", "커밋")
+
+
+def apply(actor="cli", progress=None):
+    """한 트랜잭션: 잠금 → 대응표 → 치환 → 검증 → 활성 번호 전환·이력 기록 → 커밋.
+    progress(단계 이름): 각 단계를 시작할 때 부른다 (관리자 화면 진행 표시)."""
     from starter.person_ingest import lock_resolution
+    progress = progress or (lambda step: None)
     times = {}
+    active = pending = None
     t_all = time.perf_counter()
-    with db.reset_conn() as conn, conn.cursor() as cur:
-        t = time.perf_counter()
-        lock_resolution(cur)                              # 적재·업로드와 같은 잠금 (교체 중에는 기다리게 함)
-        times["잠금 대기"] = time.perf_counter() - t
-        active, pending = versions(key_rows(cur, lock=True))
-        if pending is None:
-            raise RekeyError("준비된 키가 없습니다. 먼저 --prepare 를 실행하세요.")
+    try:
+        with db.reset_conn() as conn, conn.cursor() as cur:
+            progress("잠금 대기")
+            t = time.perf_counter()
+            lock_resolution(cur)                          # 적재·업로드와 같은 잠금 (교체 중에는 기다리게 함)
+            times["잠금 대기"] = time.perf_counter() - t
+            active, pending = versions(key_rows(cur, lock=True))
+            if pending is None:
+                raise RekeyError("준비된 키가 없습니다. 먼저 새 키를 준비하세요 (--prepare).")
 
-        t = time.perf_counter()
-        plan = build_plan(cur, pending)
-        times["대응표·계획"] = time.perf_counter() - t
+            progress("대응표·계획")
+            t = time.perf_counter()
+            plan = build_plan(cur, pending)
+            times["대응표·계획"] = time.perf_counter() - t
 
-        t = time.perf_counter()
-        old_tokens = list(plan["map"])
-        cur.executemany("INSERT INTO vault.token_map (token, label, normalized, originals) VALUES (%s, %s, %s, %s)",
-                        plan["new_rows"])
-        cur.executemany("UPDATE rag.look_up SET token = %s, clues = %s WHERE chunk_id = %s AND person_id = %s",
-                        plan["look_up"])                  # FK: 새 token_map 행이 있은 뒤, 옛 행을 지우기 전
-        cur.executemany("UPDATE rag.chunks SET masked_text = %s, tokens = %s, persons = %s WHERE chunk_id = %s",
-                        plan["chunks"])
-        cur.executemany("UPDATE vault.person_info SET token = %s, info_label = %s, evidence = %s WHERE person_id = %s",
-                        plan["person_info"])
-        cur.executemany("UPDATE rag.doc_meta SET owner_token = %s WHERE doc_id = %s", plan["doc_meta"])
-        cur.execute("DELETE FROM vault.token_map WHERE token = ANY(%s)", (old_tokens,))
-        times["치환"] = time.perf_counter() - t
+            progress("치환")
+            t = time.perf_counter()
+            old_tokens = list(plan["map"])
+            cur.executemany("INSERT INTO vault.token_map (token, label, normalized, originals) VALUES (%s, %s, %s, %s)",
+                            plan["new_rows"])
+            cur.executemany("UPDATE rag.look_up SET token = %s, clues = %s WHERE chunk_id = %s AND person_id = %s",
+                            plan["look_up"])              # FK: 새 token_map 행이 있은 뒤, 옛 행을 지우기 전
+            cur.executemany("UPDATE rag.chunks SET masked_text = %s, tokens = %s, persons = %s WHERE chunk_id = %s",
+                            plan["chunks"])
+            cur.executemany("UPDATE vault.person_info SET token = %s, info_label = %s, evidence = %s WHERE person_id = %s",
+                            plan["person_info"])
+            cur.executemany("UPDATE rag.doc_meta SET owner_token = %s WHERE doc_id = %s", plan["doc_meta"])
+            cur.execute("DELETE FROM vault.token_map WHERE token = ANY(%s)", (old_tokens,))
+            times["치환"] = time.perf_counter() - t
 
-        t = time.perf_counter()
-        verify(cur, plan, pending)
-        times["검증"] = time.perf_counter() - t
+            progress("검증")
+            t = time.perf_counter()
+            verify(cur, plan, pending)
+            times["검증"] = time.perf_counter() - t
 
-        cur.execute("UPDATE policy.key_state SET status = 'retired', retired_at = now() WHERE version = %s", (active,))
-        cur.execute("UPDATE policy.key_state SET status = 'active', activated_at = now() WHERE version = %s", (pending,))
-        t = time.perf_counter()
-        conn.commit()                                     # 토큰 치환과 활성 번호 전환이 함께 보인다
-        times["커밋"] = time.perf_counter() - t
+            progress("커밋")
+            cur.execute("UPDATE policy.key_state SET status = 'retired', retired_at = now() WHERE version = %s", (active,))
+            cur.execute("UPDATE policy.key_state SET status = 'active', activated_at = now() WHERE version = %s", (pending,))
+            fp = pii_pipeline.key_fingerprint(pending)
+            counts = summarize(plan)
+            times["전체(커밋 전)"] = time.perf_counter() - t_all
+            log_step(cur, "apply", actor, "success", from_v=active, to_v=pending, fp=fp, rows=counts, seconds=times)
+            t = time.perf_counter()
+            conn.commit()                                 # 토큰 치환·활성 번호 전환·이력이 함께 보인다
+            times["커밋"] = time.perf_counter() - t
+    except Exception as exc:                              # with 블록이 롤백한 뒤 실패 기록
+        times["전체"] = time.perf_counter() - t_all
+        log_separately("apply", actor, "failed", from_v=active, to_v=pending, seconds=times, error=_error_text(exc))
+        raise
     times["전체"] = time.perf_counter() - t_all
 
-    counts = summarize(plan)
-    print(f"교체 완료: {active}번 → {pending}번 (fingerprint {pii_pipeline.key_fingerprint(pending)})")
-    print(f"바뀐 행: {counts}")
-    print("시간(초): " + ", ".join(f"{k} {v:.2f}" for k, v in times.items()))
     out = config.OUT_DIR / "rekey" / f"rotation_{datetime.now():%Y%m%d_%H%M%S}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps({"from": active, "to": pending, "fingerprint": pii_pipeline.key_fingerprint(pending),
-                               "rows_changed": counts, "rows_total": plan["rows"],
-                               "seconds": {k: round(v, 3) for k, v in times.items()}},
-                              ensure_ascii=False, indent=1), encoding="utf-8")
-    print(f"기록: {out}")
-    print("다음: 비교(tools.rekey_baseline) 후 --finish 로 키 파일의 옛 키를 지우세요.")
+    result = {"from": active, "to": pending, "fingerprint": fp, "rows_changed": counts, "rows_total": plan["rows"],
+              "seconds": {k: round(v, 3) for k, v in times.items()}}
+    out.write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+    result["record"] = str(out)
+    return result
 
 
-def finish():
-    with db.reset_conn() as conn, conn.cursor() as cur:
-        rows = key_rows(cur)
-        conn.rollback()
-    active, pending = versions(rows)
-    if pending is not None:
-        raise RekeyError(f"{pending}번이 아직 pending 입니다. --apply 를 먼저 실행하세요.")
-    if not has_key(active):
-        raise RekeyError(f"키 파일에 활성 키(HMAC_KEY_V{active})가 없습니다.")
-    retired = [r[0] for r in rows if r[1] == "retired"]
-    new_key = pii_pipeline.key_for(active).decode()
-    write_env({"HMAC_KEY": new_key, "HMAC_KEY_VERSION": active},
-              remove=[f"HMAC_KEY_V{v}" for v in retired])
-    print(f"키 파일 정리({ENV_PATH}): HMAC_KEY = {active}번 키, HMAC_KEY_VERSION={active}, "
-          f"옛 키 삭제 {retired or '없음'}")
-    print("문서 메타데이터 파일 다시 만들기 (python -m starter.doc_meta) …")
-    subprocess.run([sys.executable, "-m", "starter.doc_meta"], check=True, cwd=config.ROOT)
+def finish(actor="cli"):
+    """키 파일 정리(HMAC_KEY = 활성 키, 옛 키 삭제) → 이 프로세스 메모리에서 옛 키 삭제 → 문서 메타 파일 다시 만들기."""
+    active = None
+    try:
+        with db.reset_conn() as conn, conn.cursor() as cur:
+            rows = key_rows(cur)
+            conn.rollback()
+        active, pending = versions(rows)
+        if pending is not None:
+            raise RekeyError(f"{pending}번이 아직 pending 입니다. 교체(--apply)를 먼저 실행하세요.")
+        if not has_key(active):
+            raise RekeyError(f"키 파일에 활성 키(HMAC_KEY_V{active})가 없습니다.")
+        retired = [r[0] for r in rows if r[1] == "retired"]
+        new_key = pii_pipeline.key_for(active).decode()
+        write_env({"HMAC_KEY": new_key, "HMAC_KEY_VERSION": active},
+                  remove=[f"HMAC_KEY_V{v}" for v in retired])
+        pii_pipeline.forget_keys(retired)                 # 서버 안에서 부르면 서버 메모리의 옛 키도 지워진다
+        t = time.perf_counter()
+        proc = subprocess.run([sys.executable, "-m", "starter.doc_meta"], cwd=config.ROOT,
+                              capture_output=True, text=True, encoding="utf-8", errors="replace")
+        doc_meta_seconds = time.perf_counter() - t
+        if proc.returncode != 0:
+            tail = (proc.stdout + proc.stderr).strip().splitlines()[-5:]
+            raise RekeyError(f"문서 메타 파일 다시 만들기 실패 (exit {proc.returncode}): {' / '.join(tail)}")
+    except Exception as exc:
+        log_separately("finish", actor, "failed", to_v=active, error=_error_text(exc))
+        raise
     stale = sorted(p.name for pat in ("pseudo_*.jsonl", "person_resolution_*.json", "ingest_checkpoint_*.json")
                    for p in config.OUT_DIR.glob(pat))
-    if stale:
-        print(f"옛 토큰이 남은 산출물 (지우지 않음, 다음 적재 때 새로 만들어짐): {', '.join(stale)}")
-    print("켜져 있는 웹 서버의 메모리에는 옛 키가 남아 있습니다. 편한 때 서버를 다시 시작하세요.")
+    result = {"active": active, "fingerprint": pii_pipeline.key_fingerprint(active), "removed": retired,
+              "stale_outputs": stale, "seconds": {"문서 메타": round(doc_meta_seconds, 3)}}
+    result["log_warning"] = log_separately("finish", actor, "success", to_v=active, fp=result["fingerprint"],
+                                           seconds=result["seconds"])
+    return result
+
+
+# ---------------------------------------------------------------- CLI 출력
+def _print_status(r):
+    print(f"키 파일: {r['key_file']}" + ("" if r["key_file_set"] else "  (HMAC_KEY_FILE 없음 → .env)"))
+    if r["env_leftover"]:
+        print(f"  ★ .env 에 키 줄이 남아 있습니다 ({', '.join(r['env_leftover'])}). 키 파일로 옮기고 .env 에서는 지우세요.")
+    print(f"{'번호':>4} {'상태':8} {'fingerprint':16}  {'키 파일에 키':14} 활성화 / 폐기 시각")
+    for v in r["versions"]:
+        mine = ("있음(★다른 키)" if v["key_mismatch"] else "있음") if v["has_key"] else "없음"
+        print(f"{v['version']:>4} {v['status']:8} {v['fingerprint'] or '(미확인)':16}  {mine:14} "
+              f"{v['activated_at'] or '-'} / {v['retired_at'] or '-'}")
+
+
+def _print_warning(r):
+    if r.get("log_warning"):
+        print(f"  ★ {r['log_warning']}")
 
 
 def main(argv=None):
@@ -396,15 +494,39 @@ def main(argv=None):
     a = ap.parse_args(argv)
     try:
         if a.status:
-            status()
+            _print_status(status())
         elif a.prepare:
-            prepare()
+            r = prepare()
+            if r["already"]:
+                print(f"이미 준비된 키가 있습니다: {r['version']}번 (fingerprint {r['fingerprint']})")
+            else:
+                print(f"새 키 준비: {r['version']}번 (fingerprint {r['fingerprint']}) → {ENV_PATH} 에 "
+                      f"HMAC_KEY_V{r['version']} 추가, 상태 pending")
+                print("켜져 있는 웹 서버는 재시작 없이 첫 사용 때 키 파일에서 새 키를 읽습니다.")
         elif a.dry_run:
-            dry_run()
+            r = dry_run()
+            print(f"교체 예정: {r['from']}번 → {r['to']}번 (DB 변경 없음)")
+            print("검사: 대응 누락 0 · 새 토큰 충돌 0 · 기존 토큰과 겹침 0")
+            print(f"바뀔 행: {r['rows_changed']}")
+            print(f"전체 행: {r['rows_total']}")
+            print(f"계산 시간: {r['seconds']['계산']:.2f}초")
+            _print_warning(r)
         elif a.apply:
-            apply()
+            r = apply(progress=lambda step: print(f"  … {step}"))
+            print(f"교체 완료: {r['from']}번 → {r['to']}번 (fingerprint {r['fingerprint']})")
+            print(f"바뀐 행: {r['rows_changed']}")
+            print("시간(초): " + ", ".join(f"{k} {v:.2f}" for k, v in r["seconds"].items()))
+            print(f"기록: {r['record']}")
+            print("다음: 비교(tools.rekey_baseline) 후 --finish 로 키 파일의 옛 키를 지우세요.")
         elif a.finish:
-            finish()
+            r = finish()
+            print(f"키 파일 정리({ENV_PATH}): HMAC_KEY = {r['active']}번 키, HMAC_KEY_VERSION={r['active']}, "
+                  f"옛 키 삭제 {r['removed'] or '없음'}")
+            print(f"문서 메타 파일 다시 만듦 ({r['seconds']['문서 메타']:.2f}초)")
+            if r["stale_outputs"]:
+                print(f"옛 토큰이 남은 산출물 (지우지 않음, 다음 적재 때 새로 만들어짐): {', '.join(r['stale_outputs'])}")
+            print("다른 곳에서 켜져 있는 웹 서버의 메모리에는 옛 키가 남아 있습니다. 편한 때 서버를 다시 시작하세요.")
+            _print_warning(r)
     except RekeyError as exc:
         raise SystemExit(f"중단: {exc}")
 
