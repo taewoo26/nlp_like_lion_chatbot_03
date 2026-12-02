@@ -1496,16 +1496,24 @@ document.addEventListener("keydown", e => {                                     
 function renderDesk(){
   const D = _deskData; if(!D) return;
   const checked = new Set([...document.querySelectorAll(".desk-mergeck:checked")].map(x => x.value));   // 다시 그려도 합치기 체크 유지
+  const oldStrip = document.getElementById("deskStrip");                          // 다시 그리기 전 슬라이드 위치 기억
+  const keepX = oldStrip && _deskStripDoc === _deskDocId ? oldStrip.scrollLeft : null;   // 같은 문서면 위치 유지, 문서가 바뀌면 그 문서 후보로
+  if(_deskDocId) _deskDocIdx = Math.max(0, D.docs.findIndex(x => x.doc_id === _deskDocId));   // 지금 문서 (아래 문서 보기와 같은 값)
+  else if(_deskDocIdx < 0) _deskDocIdx = Math.max(0, D.docs.findIndex(x => deskDocInfo(x).pending.length));   // 처음 열면 판단 남은 첫 문서
+  const curDoc = D.docs[Math.min(Math.max(_deskDocIdx, 0), D.docs.length - 1)];
+  const curLetters = new Set(curDoc ? curDoc.rows.map(r => r.letter) : []);       // 지금 문서에 나온 후보 글자
   const cardHtml = c => {
     const byLab = {}; c.identifiers.forEach(i => (byLab[i.label] = byLab[i.label] || []).push(i.token));
     const labs = [...new Set([...DESK_SLOTS, ...Object.keys(byLab)])];
-    return `<div class="desk-card" style="border-color:${deskColor(c.letter)}">
+    const here = curLetters.has(c.letter);                                        // 지금 보는 문서에 나온 후보인가
+    return `<div class="desk-card${here ? " here" : ""}" data-letter="${c.letter}" style="border-color:${deskColor(c.letter)}">
+      ${here ? `<div class="here-tag">지금 문서에 나옴</div>` : ""}
       <h4><span class="desk-letter" style="background:${deskColor(c.letter)}">${c.letter}</span>
           <span class="ttl">${esc(deskCand(c.key, true))}</span>
           <span class="own" style="margin-left:auto;white-space:nowrap;flex-shrink:0;align-self:flex-start;${c.reg_id ? 'background:#e6f4ed;color:#2d7a50' : 'background:#fff3d6;color:#8a5a00'}">${c.reg_id ? "✓ 확정" : "미정"}</span></h4>
       ${labs.filter(l => (byLab[l]||[]).length).map(l => `<div class="row"><b>${esc(DESK_LABEL[l]||l)}</b><span>${byLab[l].map(deskVal).join(", ")}</span></div>`).join("")}
       ${labs.some(l => !(byLab[l]||[]).length) ? `<div class="gone">없음: ${labs.filter(l => !(byLab[l]||[]).length).map(l => esc(DESK_LABEL[l]||l)).join(" · ")}</div>` : ""}
-      <div class="row"><b>문서</b><span>${c.docs.length > 4 ? `${c.docs.slice(0,4).map(esc).join(", ")} 외 ${c.docs.length-4}건` : c.docs.map(esc).join(", ")}</span></div>
+      <div class="row"><b>문서</b><span>${c.docs.slice(0,4).map(x => `<button class="doc-jump" onclick="deskJumpDoc('${esc(x)}')" title="이 문서를 아래에서 열기">${esc(x)}</button>`).join(" ")}${c.docs.length > 4 ? ` 외 ${c.docs.length-4}건` : ""}</span></div>
       <div class="state" title="규칙 판정: ${esc((c.rules||[]).join(", ") || "-")}">${deskState(c)}</div>
       <div style="display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap">
         <label style="font-size:12.5px;display:flex;gap:4px;align-items:center"><input type="checkbox" class="desk-mergeck" value="${esc(c.key)}" onchange="deskMergeBar()" style="width:auto;margin:0"${checked.has(c.key) ? " checked" : ""}> 합치기 선택</label>
@@ -1524,7 +1532,10 @@ function renderDesk(){
   const doneChips = done.map(c => `<label class="done-chip" title="합치기에 넣으려면 체크">
       <input type="checkbox" class="desk-mergeck" value="${esc(c.key)}" onchange="deskMergeBar()"${checked.has(c.key) ? " checked" : ""}>
       <span class="desk-letter" style="background:${deskColor(c.letter)}">${c.letter}</span>${esc(deskCand(c.key, false))}</label>`).join("");
-  const cards = (todo.length ? `<div class="desk-sec todo">정할 후보 ${todo.length}명</div><div class="desk-cards">${todo.map(cardHtml).join("")}</div>`
+  const cards = (todo.length ? `<div class="desk-sec todo">정할 후보 ${todo.length}명
+        <span class="strip-count" id="deskStripCount"></span>
+        <span class="strip-nav"><button class="btn-reset strip-btn" onclick="deskStrip(-1)" aria-label="이전 후보">◀</button><button class="btn-reset strip-btn" onclick="deskStrip(1)" aria-label="다음 후보">▶</button></span></div>
+      <div class="desk-strip" id="deskStrip" onscroll="deskStripCount()">${todo.map(cardHtml).join("")}</div>`
                              : `<div class="desk-sec ok">정할 후보가 없어요. 모두 확정됐어요.</div>`)
     + (done.length ? `<div class="desk-sec">확정됨 ${done.length}명
           <button class="desk-link" onclick="_deskShowDone=!_deskShowDone;renderDesk()">${_deskShowDone ? "카드 접기" : "카드로 펼치기"}</button></div>
@@ -1545,11 +1556,11 @@ function renderDesk(){
       title="${esc(D.docs[k].doc_id)} · ${x.pending.length ? "판단 " + x.pending.length + "개" : "정리됨"}" onclick="deskGo(${k})"></button>`).join("");
   const box = (i, mine) => deskBox(d, i, mine);
   const viewer = !d ? "" : `<div class="dv">
-    <div class="dv-doc">
+    <div class="dv-doc${cur.pending.length ? " todo" : ""}">
       <div class="dv-nav">
         <button class="btn-reset dv-arrow" onclick="deskGo(_deskDocIdx-1)" ${_deskDocIdx ? "" : "disabled"} aria-label="이전 문서">◀</button>
         <div class="dv-title"><b>${esc(d.doc_id)}</b> <span>${esc(d.doc_type)}</span>
-          <small>문서 ${_deskDocIdx + 1} / ${D.docs.length} · ${cur.pending.length ? `판단 <b>${cur.pending.length}</b>개 남음` : "✓ 정리됨"} · 전체 판단 ${pendingIds}개 남음</small></div>
+          <small>문서 ${_deskDocIdx + 1} / ${D.docs.length} · ${cur.pending.length ? `<span class="dv-todo-txt">판단 <b>${cur.pending.length}</b>개 남음</span>` : "✓ 정리됨"} · 전체 판단 ${pendingIds}개 남음</small></div>
         <button class="btn-reset dv-arrow" onclick="deskGo(_deskDocIdx+1)" ${_deskDocIdx < D.docs.length - 1 ? "" : "disabled"} aria-label="다음 문서">▶</button>
       </div>
       <div class="dv-people">함께 나온 사람 ${d.rows.map(r => deskDot(D.cards.find(x => x.letter === r.letter).key)).join(" ")}
@@ -1574,6 +1585,30 @@ function renderDesk(){
      ${cards}<div id="deskMergeBar"></div>${viewer || '<div id="deskBar"></div>'}`;
   if(checked.size) deskMergeBar();                                                // 펼치기·접기 뒤에도 합치기 바 유지
   if(_deskPick) renderDeskBar();
+  const strip = document.getElementById("deskStrip");
+  if(strip){
+    if(keepX !== null) strip.scrollLeft = keepX;                                  // 같은 문서: 보던 위치 그대로
+    else { const h = strip.querySelector(".desk-card.here"); strip.scrollLeft = h ? h.offsetLeft - strip.offsetLeft - 4 : 0; }   // 문서가 바뀌면 그 문서 후보로 이동
+    _deskStripDoc = _deskDocId;
+    deskStripCount();
+  }
+}
+let _deskStripDoc = null;                                                          // 슬라이드 위치를 맞춘 문서
+function deskStrip(dir){                                                           // ◀ ▶: 보이는 폭만큼 넘기기
+  const s = document.getElementById("deskStrip"); if(!s) return;
+  s.scrollBy({left: dir * (s.clientWidth - 40), behavior: "smooth"});
+}
+function deskStripCount(){                                                         // '5–8 / 40' 표시
+  const s = document.getElementById("deskStrip"), out = document.getElementById("deskStripCount"); if(!s || !out) return;
+  const cards = [...s.children], L = s.scrollLeft, R = L + s.clientWidth;
+  const vis = cards.map((c, i) => [i, c.offsetLeft - s.offsetLeft]).filter(([i, x]) => x >= L - 5 && x + cards[i].offsetWidth <= R + 5).map(([i]) => i);
+  out.textContent = vis.length ? `${vis[0] + 1}–${vis[vis.length - 1] + 1} / ${cards.length}` : `${cards.length}명`;
+}
+function deskJumpDoc(docId){                                                       // 카드의 문서 번호 → 아래 문서 보기에서 그 문서 열기
+  const k = _deskData.docs.findIndex(d => d.doc_id === docId);
+  if(k < 0) return;
+  deskGo(k);
+  const v = document.querySelector(".dv"); if(v) v.scrollIntoView({behavior: "smooth", block: "start"});
 }
 
 function deskErr(data, fallback){                                              // 서버 오류 내용을 사람이 읽을 글로
