@@ -1167,7 +1167,7 @@ function deskCand(key, short){                                                  
   const c = _deskData.cards.find(x => x.key === key); if(!c) return "?";
   const role = c.roles.map(r => DESK_ROLE[r]||r).join("·") + (c.depts.length ? `(${c.depts.join(", ")})` : "");
   const phone = c.identifiers.find(i => i.label === "PHONE_NUMBER");
-  const tail = phone && _deskRaw[phone.token] ? " · 끝 " + String(_deskRaw[phone.token]).replace(/\D/g, "").slice(-4) : "";
+  const tail = phone && _deskRaw[phone.token] ? " · " + String(_deskRaw[phone.token]).replace(/\D/g, "").slice(-4) : "";
   const docs = c.docs.length > 2 ? `${c.docs[0]} 외 ${c.docs.length - 1}건` : c.docs.join(", ");
   return short ? `${_deskData.name} ${role}${tail}` : `${_deskData.name} · ${role}${tail} · ${docs}`;
 }
@@ -1181,9 +1181,9 @@ function deskState(c){                                                         /
   if(c.reg_id) return "규칙으로 자동 연결됨";
   return "아직 아무와도 연결 안 됨";
 }
-function deskPerson(p){                                                         // 같은 문서의 다른 사람: '예서윤② 고객 · 끝 1408'
+function deskPerson(p){                                                         // 같은 문서의 다른 사람: '예서윤② 고객 · 1408'
   const raw = p.phone && _deskRaw[p.phone] ? String(_deskRaw[p.phone]).replace(/\D/g, "").slice(-4) : "";
-  return `${p.name}${p.dup ? "①②③④⑤⑥⑦⑧⑨"[p.nth-1] || p.nth : ""} ${DESK_ROLE[p.role]||p.role}${raw ? " · 끝 " + raw : ""}`;
+  return `${p.name}${p.dup ? "①②③④⑤⑥⑦⑧⑨"[p.nth-1] || p.nth : ""} ${DESK_ROLE[p.role]||p.role}${raw ? " · " + raw : ""}`;
 }
 function deskVal(t){ return _deskRaw[t] ? esc(_deskRaw[t]) : `<span class="missing">${esc(DESK_LABEL[deskLabel(t)]||deskLabel(t))} (가림)</span>`; }
 
