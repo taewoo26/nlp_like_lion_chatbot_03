@@ -68,10 +68,29 @@ SYSTEM = """당신은 금융사 사내 문서 검색 도우미입니다. 아래 
 [정확도 원칙: 틀린 답보다 무응답]
 - 주어진 문서에 근거가 없으면 "제공된 문서에서는 확인되지 않습니다"라고 답하세요.
 - 질문의 역할(예: 고객/직원)과 문서 속 같은 토큰 인물의 역할이 다르면, 다른 사람일 수 있으므로 답을 보류하고 그 이유를 말하세요.
-- 문서에 없는 내용을 짐작해서 덧붙이지 마세요."""
+- 문서에 없는 내용을 짐작해서 덧붙이지 마세요.
+
+[후속 질문 제안]
+답변 마지막에 빈 줄을 하나 넣고 "<<suggestions>>" 줄을 쓴 뒤, 사용자가 이어서 물어볼 만한 질문을 2~3개 각각 한 줄에 "- "로 시작하여 써 주세요.
+- 방금 답한 내용과 관련되면서 같은 문서 또는 비슷한 문서로 답할 수 있는 질문이어야 합니다.
+- 토큰(<PERSON_…> 등)이 질문에 있었으면 같은 토큰을 써서 제안하세요.
+- 문서에 없는 내용을 묻는 질문은 제안하지 마세요.
+- 질문은 "~찾아줘", "~알려줘", "~조회해 줘" 같은 자연스러운 구어체 명령형으로 쓰세요. "~하신가요?", "~있으신가요?" 같은 의문형은 쓰지 마세요.
+- 답변을 보류(withheld)했거나 문서가 없을 때는 <<suggestions>> 블록을 쓰지 마세요."""
 
 
 TOKEN = re.compile(r"<[A-Za-z_]+_[0-9A-Za-z]+>")
+_SUGGEST_SPLIT = re.compile(r"\n*<<suggestions>>\s*\n")
+
+
+def _extract_suggestions(text):
+    """답변 끝의 <<suggestions>> 블록을 분리한다. (answer, suggestions_list) 를 돌려준다."""
+    parts = _SUGGEST_SPLIT.split(text, maxsplit=1)
+    if len(parts) < 2:
+        return text, []
+    answer_part = parts[0].rstrip()
+    suggestions = [line.lstrip("- ").strip() for line in parts[1].strip().splitlines() if line.strip().startswith("-")]
+    return answer_part, suggestions[:3]
 # 이 말이 들어간 답변은 '답변 보류(withheld)'로 본다
 WITHHELD_WORDS = ("확인되지 않", "찾지 못", "보류", "확인할 수 없", "알 수 없")
 
@@ -178,22 +197,48 @@ def _post_llm(payload, retries=5):
 KEY_ROTATED_NOTICE = ("※ 개인정보 보호 키가 교체되어 이전 질문은 이어받지 않았습니다. "
                       "필요하면 처음 질문을 다시 입력해 주세요.")
 
+_EXPAND_THRESHOLD = 15   # 이 글자수 이하인 질문만 확장
 
-def answer(query, k=3, context=None, scope=None):
+_EXPAND_PROMPT = ("사내 문서 검색 시스템에 넣을 검색어를 만들어 주세요.\n"
+                  "사용자의 짧은 질문을 받아, 같은 뜻이면서 검색에 유리하도록 관련 키워드를 2~3개 덧붙인 한 문장으로 바꿔 주세요.\n"
+                  "원래 의미를 바꾸지 말고, 토큰(<PERSON_…> 등)이 있으면 그대로 유지하세요.\n"
+                  "확장한 검색어 한 줄만 출력하세요.")
+
+
+def _expand_query(masked_q):
+    """짧은 질문을 검색에 적합하도록 LLM으로 확장한다. LLM 키가 없거나 실패하면 원본을 그대로 돌려준다."""
+    if not config.LLM_API_KEY or len(masked_q) > _EXPAND_THRESHOLD:
+        return masked_q
+    try:
+        payload = {"model": config.LLM_MODEL, "temperature": 0,
+                   "messages": [{"role": "system", "content": _EXPAND_PROMPT},
+                                {"role": "user", "content": masked_q}]}
+        payload.update(_llm_options())
+        r = _post_llm(payload, retries=1)
+        expanded = r.json()["choices"][0]["message"]["content"].strip().splitlines()[0].strip()
+        print(f"  쿼리 확장: {masked_q!r} → {expanded!r}", flush=True)
+        return expanded or masked_q
+    except Exception:
+        return masked_q
+
+
+def answer(query, k=3, context=None, scope=None, history=None):
     """질문 하나 처리. 키 사용 표시(KeyLease)로 감싸, 키 교체 마무리가 이 질문이 끝날 때까지 옛 키를 지우지 않게 한다."""
     from . import pii_pipeline
     with pii_pipeline.KeyLease() as lease:
-        return _answer_with_key(query, k, context, scope, lease)
+        return _answer_with_key(query, k, context, scope, history, lease)
 
 
-def _answer_with_key(query, k, context, scope, lease):
+def _answer_with_key(query, k, context, scope, history, lease):
     """context: 직전 재질문 (service/app.py). 지금 질문이 조각이면 직전 질문과 합쳐서 찾는다.
     scope: 열람 가능한 doc_id 목록 (service/app.py). None 이면 제한 없음.
+    history: 직전 대화 기록 [{"query": ..., "answer": ...}, ...] (멀티턴 LLM 답변용).
 
     HMAC 키 버전: 연결 하나를 REPEATABLE READ 로 열어 활성 키 번호를 읽고, 그 번호의 키로 질문을 가명처리·검색한다.
     질문 하나를 처리하는 동안 키 교체가 커밋돼도 이 질문은 처음 스냅숏(같은 번호의 토큰)만 본다.
+    짧은 질문의 쿼리 확장(LLM)과 재검색도 같은 스냅숏·같은 키 안에서 한다(확장 질문에도 토큰이 들어 있음).
     검색이 끝나면 트랜잭션을 닫고 LLM 을 부른다(출력 재검사도 같은 번호의 키).
-    context 의 key_version 이 지금 번호와 다르면(그 사이 키가 교체됨) 옛 토큰이라 이어받지 않는다."""
+    context 의 key_version 이 지금 번호와 다르면(그 사이 키가 교체됨) 옛 토큰이라 이어받지 않고, history 도 넘기지 않는다."""
     import psycopg
     from . import db, pii_pipeline
     version = None
@@ -207,20 +252,34 @@ def _answer_with_key(query, k, context, scope, lease):
             rotated = bool(context) and (context.get("key_version") or 1) != version
             if rotated:
                 context = None
+                history = None                                # 이전 대화에도 옛 토큰이 들어 있다
             kw = {"context": context} if context else {}
             if scope is not None:
                 kw["scope"] = scope
+            expanded_query = None
             with pii_pipeline.use_key(version):
                 masked_q, q_tokens, docs, meta = search(query, k, conn, with_meta=True, **kw)
+                should_expand = (not meta.get("merged")
+                                 and (not docs or meta.get("keyword_miss")))
+                if should_expand:
+                    expanded = _expand_query(masked_q)
+                    if expanded != masked_q:
+                        _, _, docs2, meta2 = search(expanded, k, conn, with_meta=True, **kw)
+                        if docs2 and not meta2.get("keyword_miss"):
+                            docs, meta = docs2, meta2
+                            meta["expanded"] = True
+                            expanded_query = expanded
             conn.commit()                                     # 읽기만 했으므로 스냅숏만 닫는다
     except Exception as exc:
         exc.key_version = version                             # 감사 로그 (service/audit.py)
         raise
     try:
         with pii_pipeline.use_key(version):
-            res = _answer(masked_q, q_tokens, docs, meta)
+            res = _answer(masked_q, q_tokens, docs, meta, history=history)
         res["merged"] = bool(meta.get("merged"))   # 이전 질문과 합쳐서 찾았는지 (화면 안내용)
         res["key_version"] = version               # 감사 로그 query_log.key_version
+        if expanded_query:
+            res["expanded_query"] = expanded_query
         if rotated:
             res["answer"] = KEY_ROTATED_NOTICE + ("\n\n" + res["answer"] if res.get("answer") else "")
         return res
@@ -230,13 +289,13 @@ def _answer_with_key(query, k, context, scope, lease):
         raise
 
 
-def _answer(masked_q, q_tokens, docs, meta):
+def _answer(masked_q, q_tokens, docs, meta, history=None):
     q_keywords = extract_terms(masked_q)
     context = "\n\n".join(_doc_block(d, q_tokens, q_keywords) for d in docs)
     token_note = f"\n질문에 포함된 토큰: {', '.join(q_tokens)}" if q_tokens else ""
     result = {"masked_query": masked_q, "query_tokens": q_tokens, "docs": docs, "answer": None,
               "notice": None, "state": None, "recheck": None,
-              "clarify_code": None}                # 재질문 코드 (starter/clarify.py). 화면 표시·감사 로그용
+              "clarify_code": None, "suggestions": []}   # 재질문 코드 (starter/clarify.py). 화면 표시·감사 로그용
     if meta.get("person_candidates") and not meta.get("ask_person") and docs:
         token_note += "\n(시스템 확인) 인물 연결표의 이름·역할 조건으로 찾은 문서입니다. 이름 토큰 일치만으로 서로 다른 문서의 인물을 동일인이라고 단정하지 마세요."
     asked = clarify.pre_answer(meta, q_tokens)     # 검색 결과보다 먼저 되물을 것 (CLR-08 → 01 → 10 → 02)
@@ -266,9 +325,15 @@ def _answer(masked_q, q_tokens, docs, meta):
         return result
     if not config.LLM_API_KEY:
         return _rechecked(result, "search_only")
+    history_msgs = []
+    for h in (history or [])[-2:]:
+        if h.get("query") and h.get("answer"):
+            history_msgs += [{"role": "user", "content": h["query"]},
+                             {"role": "assistant", "content": h["answer"]}]
     payload = {"model": config.LLM_MODEL, "temperature": 0,
-               "messages": [{"role": "system", "content": SYSTEM},
-                            {"role": "user", "content": f"문서:\n{context}\n\n질문: {masked_q}{token_note}"}]}
+               "messages": [{"role": "system", "content": SYSTEM}]
+                            + history_msgs
+                            + [{"role": "user", "content": f"문서:\n{context}\n\n질문: {masked_q}{token_note}"}]}
     payload.update(_llm_options())
     r = _post_llm(payload)
     known = (set(q_tokens) | set(TOKEN.findall(masked_q))      # 질문 문장 속 토큰도 진짜 (끝자리 <PHONE_TAIL_…> 는 q_tokens 에 없음)
@@ -289,6 +354,7 @@ def _answer(masked_q, q_tokens, docs, meta):
         result["answer"] = clean(_post_llm(payload))
         for t in _stray_tokens(result["answer"], known):   # 고쳐 쓴 답에도 남으면 그 토큰만 지운다
             result["answer"] = re.sub(re.escape(t) + r"[ \t]?", "", result["answer"])
+    result["answer"], result["suggestions"] = _extract_suggestions(result["answer"])
     first = re.split(r"(?<=[.?!])\s|\n", result["answer"].strip(), maxsplit=1)[0]   # 답변의 첫 문장만 잘라 냄 (마침표·물음표·느낌표 뒤 공백 또는 줄바꿈 기준)
     withheld = any(w in first for w in WITHHELD_WORDS)                             # 첫 문장이 거절일 때만 보류로 봄 (뒤에 붙은 '다만 ~확인되지 않'은 무시)
     result = _rechecked(result, "withheld" if withheld else "answered")
