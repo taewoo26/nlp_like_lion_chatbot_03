@@ -139,11 +139,17 @@ class Login(BaseModel):
     password: str = Field(min_length=1, max_length=200)    # 공백도 비밀번호의 일부라 자르지 않는다
 
 
+class HistoryItem(BaseModel):
+    query: str = Field(max_length=500)
+    answer: str = Field(max_length=5000)
+
 class Ask(BaseModel):
     query: str = Field(min_length=1, max_length=500)
     k: int = Field(default=3, ge=1, le=10)
     restore: bool = False
     follow_up_of: str | None = Field(default=None, pattern=r"^req_[0-9]{8}_[0-9a-f]{12}$")   # 직전 재질문의 request_id (보충 질문일 때만)
+    category: str | None = Field(default=None, pattern=r"^(공개|고객업무|내부업무|직원개인)$")
+    history: list[HistoryItem] | None = Field(default=None, max_length=2)
 
 
 class VerifyPassword(BaseModel):
@@ -397,15 +403,21 @@ def _log_restore_error(request_id, exc):
 POLICY = load_policy()          # 문서 열람 판정 (policy/access_policy.yaml). 바꾸면 서버 재시작
 
 
-def _doc_scope(user):
+def _doc_scope(user, category: str | None = None):
     """검색 권한 범위: 이 사용자가 열람할 수 있는 doc_id 목록. 개인정보 담당자는 None(제한 없음).
+    category가 주어지면 해당 카테고리의 doc_type만 포함한다.
     rag.doc_meta 에 없는 문서(메타데이터 미생성)는 볼 수 없다 (fail-closed)."""
-    if user.get("is_admin"):
+    if user.get("is_admin") and category is None:
         return None
     with db.search_conn() as conn, conn.cursor() as cur:
         cur.execute("SELECT doc_id, doc_type, teams FROM rag.doc_meta")
         rows = cur.fetchall()
-    return [doc_id for doc_id, doc_type, teams in rows if POLICY.can_view_doc(user, doc_type, teams)]
+    cat_types = set(POLICY.doc_types_by_category(category)) if category else None
+    if user.get("is_admin"):
+        return [doc_id for doc_id, doc_type, _ in rows if doc_type in cat_types]
+    return [doc_id for doc_id, doc_type, teams in rows
+            if POLICY.can_view_doc(user, doc_type, teams)
+            and (cat_types is None or doc_type in cat_types)]
 
 
 @app.post("/api/chat")
@@ -415,8 +427,13 @@ def ask(body: Ask, request: Request, user: dict = Depends(login_required)):
     prev = _previous_request(body.follow_up_of, user["user_id"])       # 직전 재질문 (본인 질문일 때만)
     context = _merge_context(prev)                                     # 이어받을 수 있으면 직전 가명 질문·토큰
     try:
-        scope = _doc_scope(user)                                       # 권한 범위 (검색 전에 정한다)
-        res = chat.answer(body.query.strip(), body.k, scope=scope, **({"context": context} if context else {}))
+        scope = _doc_scope(user, body.category)                          # 권한 범위 (검색 전에 정한다)
+        chat_kw = {}
+        if context:
+            chat_kw["context"] = context
+        if body.history:
+            chat_kw["history"] = [h.model_dump() for h in body.history]
+        res = chat.answer(body.query.strip(), body.k, scope=scope, **chat_kw)
     except Exception as exc:
         audit.record(audit.build_row(request_id, user, error=exc, latency_ms=_elapsed_ms(started)))
         raise HTTPException(status_code=500, detail=f"처리 중 오류: {type(exc).__name__}") from None
@@ -461,7 +478,9 @@ def ask(body: Ask, request: Request, user: dict = Depends(login_required)):
             "blocked": (res.get("recheck") or {}).get("action") == "blocked",   # 출력 재검사로 차단됨 → 화면이 '못 찾음' 안내를 붙이지 않는다 (3-3)
             "clarify_code": res.get("clarify_code"),            # 재질문 원인 (starter/clarify.py)
             "need_more": bool(res.get("clarify_code")),         # True 면 화면이 '조건 확인 필요'로 표시하고 다음 질문에 이 request_id 를 붙인다
-            "merged": bool(res.get("merged"))}                  # True 면 이전 질문과 합쳐서 찾았다는 안내를 보여 준다
+            "merged": bool(res.get("merged")),
+            "suggestions": res.get("suggestions", []),            # 후속 질문 제안 (LLM이 생성)
+            "expanded_query": res.get("expanded_query")}           # 쿼리 확장 결과 (짧은 질문 → 검색어 확장)
 
 
 @app.post("/api/feedback")
@@ -561,9 +580,11 @@ def admin_stats(user: dict = Depends(admin_required)):
     with db.admin_conn() as conn, conn.cursor() as cur:
         cur.execute("SELECT COUNT(DISTINCT doc_id) FROM rag.chunks")
         stats["total_docs"] = cur.fetchone()[0]
-        cur.execute("""SELECT COUNT(DISTINCT doc_id) FROM rag.chunks
-                        WHERE (created_at AT TIME ZONE 'Asia/Seoul')::date = (now() AT TIME ZONE 'Asia/Seoul')::date""")   # 한국 날짜 기준 오늘
+        cur.execute("SELECT COUNT(DISTINCT doc_id) FROM rag.chunks WHERE created_at::date = CURRENT_DATE")
         stats["today_docs"] = cur.fetchone()[0]
+        cur.execute("""SELECT COUNT(DISTINCT doc_id) FROM rag.chunks
+                        WHERE (created_at AT TIME ZONE 'Asia/Seoul')::date = (now() AT TIME ZONE 'Asia/Seoul')::date""")
+        stats["today_docs_kst"] = cur.fetchone()[0]                                       # (추가) 한국 날짜 기준 오늘 적재
         cur.execute("SELECT COUNT(*) FROM rag.chunks")
         stats["total_chunks"] = cur.fetchone()[0]
     with db.admin_conn() as conn, conn.cursor() as cur:
@@ -579,14 +600,13 @@ def admin_stats(user: dict = Depends(admin_required)):
         stats["review_resolved"] = review.get("resolved", 0)
         stats["review_unresolved"] = review.get("unresolved", 0)
     with db.rag_conn() as conn, conn.cursor() as cur:
-        # 업로드에 실패했고 그 뒤에도 아직 적재되지 않은 문서 수 (4-2).
-        # 다시 올려서 적재에 성공한 문서는 빼고 센다. 실패 기록 자체는 감사 로그라 지우지 않는다.
+        cur.execute("SELECT COALESCE(SUM(doc_count), 0) FROM audit.upload_log WHERE status = 'failed'")   # 업로드 실패 작업의 문서 수 (4-2)
+        stats["fail_docs"] = int(cur.fetchone()[0])
+        # (추가) 실패했고 그 뒤에도 아직 적재되지 않은 문서 수. 다시 올려 적재된 문서는 뺀다. 실패 기록은 지우지 않는다.
         cur.execute("""SELECT COUNT(DISTINCT d) FROM audit.upload_log u, unnest(u.doc_ids) AS d
                         WHERE u.status = 'failed'
                           AND NOT EXISTS (SELECT 1 FROM rag.chunks c WHERE c.doc_id = d)""")
-        stats["fail_docs"] = int(cur.fetchone()[0])
-        cur.execute("SELECT COALESCE(SUM(doc_count), 0) FROM audit.upload_log WHERE status = 'failed'")
-        stats["fail_docs_all"] = int(cur.fetchone()[0])                                   # 실패 기록 전체 (참고용)
+        stats["fail_docs_open"] = int(cur.fetchone()[0])
         cur.execute("""
             WITH doc_tokens AS (
                 SELECT doc_id, COUNT(DISTINCT tok) AS total
@@ -598,7 +618,7 @@ def admin_stats(user: dict = Depends(admin_required)):
             SELECT COALESCE(SUM(dt.total - COALESCE(r.cnt, 0)), 0), COALESCE(SUM(dt.total), 0)
             FROM doc_tokens dt LEFT JOIN reviewed r ON r.doc_id = dt.doc_id
         """)
-        stats["detection_unreviewed"], stats["detection_total"] = (int(x) for x in cur.fetchone())   # 진행률 계산용 전체
+        stats["detection_unreviewed"], stats["detection_total"] = (int(x) for x in cur.fetchone())   # (추가) 진행률 계산용 전체
         cur.execute("SELECT kind, COUNT(*) FROM audit.feedback GROUP BY kind")
         fb = {row[0]: row[1] for row in cur.fetchall()}
         stats["feedback_good"] = fb.get("good", 0)
@@ -607,6 +627,8 @@ def admin_stats(user: dict = Depends(admin_required)):
 
 
 _KST = "Asia/Seoul"                                             # 대시보드 날짜·시각 기준
+from zoneinfo import ZoneInfo as _ZoneInfo
+_KST_TZ = _ZoneInfo(_KST)
 
 
 @app.get("/api/admin/dashboard-activity")
@@ -730,14 +752,16 @@ def admin_docs(
         cur.execute(f"SELECT COUNT(DISTINCT doc_id) FROM rag.chunks {where}", params)
         total = cur.fetchone()[0]
         cur.execute(f"""
-            SELECT doc_id, doc_type, to_char(MIN(created_at), 'YYYY-MM-DD HH24:MI'), COUNT(*)
+            SELECT doc_id, doc_type, MIN(created_at)::date, COUNT(*),
+                   to_char(MIN(created_at) AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD HH24:MI')
               FROM rag.chunks {where}
              GROUP BY doc_id, doc_type
              ORDER BY {sort_col} {sort_dir}, doc_id {sort_dir}
              LIMIT %(size)s OFFSET %(offset)s
         """, {**params, "size": size, "offset": (page - 1) * size})
         docs = [{"doc_id": r[0], "doc_type": r[1] or "미지정",
-                 "created_at": str(r[2]), "chunk_count": r[3]} for r in cur.fetchall()]
+                 "created_at": str(r[2]), "chunk_count": r[3],
+                 "created_time": r[4]} for r in cur.fetchall()]                  # (추가) 한국 시각 '날짜 시:분' 
         cur.execute("SELECT DISTINCT doc_type FROM rag.chunks WHERE doc_type IS NOT NULL ORDER BY doc_type")
         doc_types = [r[0] for r in cur.fetchall()]
     return {"docs": docs, "total": total, "page": page, "size": size, "doc_types": doc_types}
@@ -1781,9 +1805,7 @@ def admin_upload_history(
         total = cur.fetchone()[0]
         cur.execute("""
             SELECT user_id, job_id, doc_ids, doc_count, data_file, status,
-                   to_char(created_at AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD HH24:MI:SS'),        -- 한국 시각으로
-                   to_char(finished_at AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD HH24:MI:SS'),
-                   error_summary,
+                   created_at, finished_at, error_summary,
                    (status = 'failed' AND NOT EXISTS (SELECT 1 FROM unnest(doc_ids) d
                                                        WHERE NOT EXISTS (SELECT 1 FROM rag.chunks c WHERE c.doc_id = d)))
             FROM audit.upload_log
@@ -1793,9 +1815,10 @@ def admin_upload_history(
         items = [{
             "user_id": r[0], "job_id": r[1], "doc_ids": r[2] or [],
             "doc_count": r[3], "data_file": r[4], "status": r[5],
-            "created_at": r[6], "finished_at": r[7],
+            "created_at": str(r[6]), "finished_at": str(r[7]) if r[7] else None,
             "error_summary": r[8],
-            "recovered": bool(r[9]),                     # 실패했지만 그 문서들이 나중에 모두 적재됨
+            "recovered": bool(r[9]),                     # (추가) 실패했지만 그 문서들이 나중에 모두 적재됨
+            "created_at_kst": r[6].astimezone(_KST_TZ).strftime("%Y-%m-%d %H:%M:%S") if r[6] else None,   # (추가) 한국 시각
         } for r in cur.fetchall()]
     return {"items": items, "total": total, "page": page, "size": size}
 

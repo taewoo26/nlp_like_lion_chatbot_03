@@ -307,7 +307,7 @@ class PersonResolver:
         if a["token"] in self._name_conflict:
             return
         own, da = self._own(a), self._dept_of(a)
-        picks = {}                                     # 이어 볼 후보: 사람 열쇠 → 대표 행
+        seen = set()
         for b in same:
             if b["person_id"] in own or self._blocked(a, b):
                 continue
@@ -317,16 +317,9 @@ class PersonResolver:
             if self._phones_differ(a, b):              # 두 행 모두 전화번호가 있는데 겹치는 번호가 없으면
                 continue                               # 이름만 같다는 이유(M7·M8)로는 잇지 않음 (같은 이름 고객 두 명 오병합 방지)
             key = self._pkey(b)
-            if key != self._pkey(a):
-                picks.setdefault(key, b)
-        if len(picks) > 1 and any(self.by_id[p]["resolution_status"] == "resolved" and self.by_id[p]["reg_id"]
-                                  and self.by_id[p]["person_id"] not in self.waiting
-                                  for b in picks.values() for p in [b["person_id"]]):
-            # 이름만 같은 이미 확정된 사람이 둘 이상이면, 이름만으로는 누구인지 모른다.
-            # 둘 다에 이으면 확정해 둔 서로 다른 사람이 새 문서 하나 때문에 합쳐지므로 잇지 않고 보류한다.
-            self._add_review(a, "M8", list(picks.values()), "같은 이름의 확정된 사람이 여럿이라 이름만으로 잇지 않음")
-            return
-        for key, b in picks.items():
+            if key in seen or key == self._pkey(a):
+                continue
+            seen.add(key)
             ga, gb = self._group_of(a), self._group_of(b)
             self._link(a, b, "mid", "M7" if ga and gb and ga == gb else "M8")
 
@@ -787,12 +780,9 @@ def check_rows(rows, registry=(), token_info=None, mid_reg=None):
         # v3 이면 mid 도 reg_id 를 받아 resolved 가 된다.
         allowed = {"pending": {"hold"}, "resolved": {"high", "mid"} if mid_reg else {"high"},
                    "unresolved": {"mid", "none", "hold"}}[status]
-        reason = (regs.get(reg) or {}).get("reason") or {}
-        manual = (r["evidence"].get("method") == "manual"        # 인물 정리에서 정한 행
-                  or "manual" in r["evidence"]                    # 인물 정리 초기 버전 (method 표시 전)
-                  or str(reason.get("method", "")).startswith(("manual", "merge")))   # 인물 검수 '해결'·인물 사전 '병합'으로 만든 reg
-        if manual and status == "resolved":
-            pass                                           # 규칙 근거(level)와 상관없이 관리자 판단으로 확정할 수 있다
+        reviewed = str(((regs.get(reg) or {}).get("reason") or {}).get("method", "")) in ("manual", "merge")
+        if status == "resolved" and reviewed:
+            pass   # 관리자가 확정한 reg(인물 검수 '해결'·인물 사전 '병합'·인물 정리)는 규칙 근거(level)와 상관없이 확정이다
         elif level not in allowed:
             hint = (" (mid 는 reg_id 를 받지 않습니다. 기준 변경 전에 적재한 데이터라면 --reset 으로 다시 적재하세요)"
                      if status == "resolved" and level == "mid" else "")
@@ -804,9 +794,7 @@ def check_rows(rows, registry=(), token_info=None, mid_reg=None):
                 raise ValueError(f"{r['person_id']}: mid_matched 가 서로 기록되지 않음 ({x})")
             if x in not_same_as(r):
                 raise ValueError(f"{r['person_id']}: 같은 상대가 mid_matched 와 not_same_as 에 함께 있음 ({x})")
-        for x, code in not_same_as(r).items():
-            if code == "manual":                           # 관리자 판정은 확정한 쪽에만 적는다 (상대 행은 건드리지 않음)
-                continue
+        for x in not_same_as(r):
             if x not in by_id or r["person_id"] not in not_same_as(by_id[x]):
                 raise ValueError(f"{r['person_id']}: not_same_as 가 서로 기록되지 않음 ({x})")
             if reg and by_id[x]["reg_id"] == reg:

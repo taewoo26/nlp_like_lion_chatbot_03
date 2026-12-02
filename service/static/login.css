@@ -1,0 +1,54 @@
+/* 색은 index.html(챗봇 화면)과 같은 값을 쓴다 */
+:root{
+  --bg:#f6efe4; --wall:#fbf6ee; --ink:#3a2a20; --ink2:#7a6253; --line:#e2d3bf;
+  --wood3:#7c4d2c; --bear:#d49a62; --bear2:#b97e4b; --muzzle:#f7e3c8; --nose:#4a2e22; --blush:#f2a7a0;
+  --cap:#2f5d62; --cap2:#244a4e; --gold:#e7b84e; --ink-red:#d9534f; --warn:#c0733a; --err:#b23b33;
+}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%}
+body{background:var(--bg);color:var(--ink);font-family:"Noto Sans KR",system-ui,-apple-system,"Apple SD Gothic Neo",sans-serif;
+  display:grid;place-items:center;min-height:100vh;min-height:100dvh;padding:12px 10px;
+  background-image:radial-gradient(circle at 20% 10%,#fff8ec 0,transparent 40%),radial-gradient(circle at 90% 90%,#f1e2cd 0,transparent 45%)}
+.wrap{width:100%;max-width:1200px;display:grid;grid-template-columns:1fr 1.3fr;gap:16px}
+@media (max-width:860px){.wrap{grid-template-columns:1fr}.hero .bear-box{display:none}}
+
+/* 왼쪽: 브랜드 카드 */
+.hero{background:var(--cap);color:#fff;border-radius:28px;padding:28px 28px 24px;display:flex;flex-direction:column;gap:16px}
+.brand{display:flex;align-items:center;gap:14px}
+.brand-badge{width:58px;height:58px;border-radius:16px;background:#fff;color:var(--cap);display:grid;place-items:center;font-family:"Noto Sans KR";font-weight:700;font-size:30px;flex:none}
+.brand h1{margin:0;font-family:"Noto Sans KR";font-weight:700;font-size:30px;letter-spacing:.5px}
+.brand p{margin:2px 0 0;font-size:13px;opacity:.85}
+.bear-box{position:relative;background:#e9f1ee;border-radius:22px;aspect-ratio:4/5;max-height:420px;overflow:hidden;display:grid;place-items:end center;align-self:center;width:100%;max-width:380px}
+.bear-box::before{content:"";position:absolute;left:12%;top:4%;width:18%;height:60%;background:#fff;opacity:.35;border-radius:40px;transform:rotate(18deg)}
+.bear{width:78%;height:auto;position:relative;margin-bottom:-2%;animation:breathe 3.2s ease-in-out infinite}
+.bear .eyes-open{animation:blink 4.6s infinite;transform-origin:120px 118px}
+.nameplate{position:absolute;left:0;bottom:0;background:#fff8ea;border:2px solid var(--wood3);border-left:none;border-bottom:none;border-radius:0 10px 0 0;padding:4px 12px;font-family:"Noto Sans KR";font-weight:700;font-size:14px;color:var(--wood3)}
+.hero ul{margin:0;padding:0;list-style:none;display:grid;gap:10px;font-size:14px}
+@keyframes breathe{0%,100%{transform:translateY(0)}50%{transform:translateY(-4px)}}
+@keyframes blink{0%,94%,100%{transform:scaleY(1)}96%{transform:scaleY(.1)}}
+
+/* 오른쪽: 로그인 카드 */
+.card{background:#fffcf6;border:1px solid var(--line);border-radius:28px;padding:32px 30px;display:flex;flex-direction:column}
+.card h2{margin:0;font-family:"Noto Sans KR";font-weight:700;font-size:28px}
+.card .sub{margin:6px 0 20px;color:var(--ink2);font-size:14px}
+label{display:block;font-size:13px;color:var(--ink2);margin:0 0 6px}
+input{width:100%;font:inherit;font-size:16px;padding:12px 14px;border-radius:12px;border:1.5px solid var(--line);background:#fff;color:var(--ink);outline:none;margin-bottom:14px}
+input:focus{border-color:var(--cap);box-shadow:0 0 0 3px rgba(47,93,98,.15)}
+input[aria-invalid="true"]{border-color:var(--err)}
+.remember{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink2);margin:0 0 14px;cursor:pointer;user-select:none}
+.remember input[type="checkbox"]{width:16px;height:16px;accent-color:var(--cap);cursor:pointer;margin:0}
+.pw-wrap{position:relative}
+.pw-wrap input{padding-right:44px}
+.pw-toggle{position:absolute;right:10px;top:50%;transform:translateY(-50%);margin-top:-7px;background:none;border:none;padding:4px;cursor:pointer;width:auto;box-shadow:none;line-height:0}
+.pw-toggle svg{width:20px;height:20px;stroke:var(--ink2);fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.pw-toggle:hover svg{stroke:var(--ink)}
+.caps{font-size:12px;color:var(--warn);margin:-8px 0 12px}
+.status{font-size:13px;color:var(--wood3);min-height:20px;margin:-4px 0 14px}
+.status.error{color:var(--err)}
+button{font-family:"Noto Sans KR";font-weight:600;font-size:18px;width:100%;padding:15px;border:none;border-radius:16px;background:var(--cap);color:#fff;cursor:pointer;box-shadow:0 3px 0 var(--cap2)}
+button:disabled{opacity:.6;cursor:wait}
+button:focus-visible{outline:3px solid var(--gold);outline-offset:2px}
+.notice{font-size:13px;color:var(--ink2);margin:18px 0 0;line-height:1.55}
+.notice.legal{margin-top:22px;padding-top:18px;border-top:1px dashed var(--line);font-size:12px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
