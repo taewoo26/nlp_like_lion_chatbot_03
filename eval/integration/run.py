@@ -230,7 +230,7 @@ class SearchProbe:
 
 
 def _meta(meta):
-    keep = ("regions", "ask_region", "roles", "excluded", "person_candidates", "ask_person", "person_scope")
+    keep = ("regions", "ask_region", "roles", "excluded", "person_candidates", "ask_person", "person_split", "person_scope")
     return {k: meta.get(k) for k in keep}
 
 

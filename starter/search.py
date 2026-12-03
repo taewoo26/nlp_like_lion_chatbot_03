@@ -20,7 +20,7 @@
   docs: [{"doc_id", "chunk_id", "masked_text", "tokens", "score"}, ...]  순위 순서
         문서는 청크로 찾지만 masked_text·tokens 는 문서 전체다 (_expand_docs. 길면 일부).
         chunk_id·score 는 검색에 쓴 '가장 비슷한 청크' 기준.
-  meta: {"regions", "ask_region", "roles", "excluded", "person_candidates"}
+  meta: {"regions", "ask_region", "roles", "excluded", "person_candidates", "ask_person", "person_split"}
   가명처리 뒤 단계(임베딩·DB)에서 예외가 나면 예외 객체에 masked_query, query_tokens 를 붙여
   다시 올린다 (감사 로그가 원문 대신 가명 질의를 남길 수 있게). 가명처리 중 예외에는 붙지 않는다.
 검색 단계는 rag_user 계정만 씁니다 (매핑 테이블 접근 없음).
@@ -36,7 +36,9 @@
 인물 사전 (PERSON_DICT=on)
   이름·역할 검색은 rag.look_up에서 미확정 후보도 포함한다 (설계서 7.4, 8.1).
   특정 개인의 전체 문서는 명시적인 reg_id로 검색한다. 이름만으로 범위를 확장하지 않는다.
-  후보가 여러 명이어도 검색 결과는 유지하며, 동일인으로 단정하는 답변은 보류한다.
+  후보가 여러 명이어도 검색 결과는 유지한다. 되묻기(ask_person)는 다른 사람이 섞일 근거가 있을 때만
+  (역할 그룹이 2개 이상이거나, 서로 다른 식별자를 가진 후보가 2명 이상: needs_person_ask).
+  같은 사람이 조각으로 나뉜 것일 수 있는 나머지 경우는 답하되 person_split 으로 표시해 안내를 붙인다.
   등록된 청크가 없으면 빈 결과를 반환한다. vault는 조회하지 않는다.
 
 """
@@ -131,15 +133,63 @@ def _scope_chunk_sql(scope, col="chunk_id"):
     return f" AND {col} IN (SELECT chunk_id FROM rag.chunks WHERE doc_id = ANY(%s::text[]))", (list(scope),)
 
 
-def person_candidates(cur, records, roles=(), meta=None, scope=None):
-    """이름 토큰 → 검색 가능한 chunk_id 목록. 빈 후보는 이름 토큰 검색으로 대체하지 않는다."""
+def _link_clues(clues):
+    """사람을 가르는 식별자만 남긴다. 전화번호 끝자리 토큰은 다른 사람끼리도 겹칠 수 있어 뺀다."""
+    return {c for c in (clues or ()) if not c.startswith("<PHONE_TAIL_")}
+
+
+def needs_person_ask(rows, groups, role_asked=False):
+    """CLR-02 되묻기 판정. rows: [(후보 id, 역할, 식별자 토큰 목록), ...] (후보 하나가 여러 행이어도 된다).
+
+    되묻는 경우 (다른 사람이 섞였다는 근거가 있을 때만)
+      1. 역할 그룹(고객 / 직원 / 대리인 …)이 2개 이상. 역할 미상(unknown·없음)은 그룹으로 세지 않는다.
+      2. 서로 다른 식별자를 가진 후보가 2명 이상 (B02: 이름이 같은 고객 2명, 전화번호가 다름).
+         식별자를 하나라도 같이 가진 후보는 같은 사람으로 묶어서 센다. 그룹이 1개 이하일 때만
+         여기까지 오므로 '같은 역할 안에서' 비교하는 것과 같다 (역할 미상 후보의 식별자도 함께 본다).
+      3. 질문에 역할이 있는데(role_asked) 역할이 확정된 후보가 하나도 없고 미상 조각만 남았을 때.
+         ('박주빈 고객 문서': 고객 조각은 없고 실제로는 직원인 미상 조각만 있음 → 답하면 엉뚱한 사람)
+    나머지(식별자 없는 직원 조각 여러 개 등)는 같은 사람이 나뉜 것일 수 있으므로 되묻지 않는다.
+    """
+    role_groups = set()
+    clues_of = {}                                       # 후보 → 그 후보의 식별자 전체
+    for ident, role, clues in rows:
+        if role and role != "unknown":
+            group = groups.get(role) or role            # 규칙에 없는 역할은 그 역할 자체를 그룹으로
+            if group != "unknown":
+                role_groups.add(group)
+        clues_of.setdefault(ident, set()).update(_link_clues(clues))
+    if len(role_groups) >= 2:
+        return True
+    if role_asked and not role_groups:                  # 요청한 역할로 확정된 사람이 없음 → 예전처럼 되묻기
+        return True
+    clusters = []                                       # 식별자를 공유하는 후보끼리 묶은 식별자 집합들
+    for clues in clues_of.values():
+        if not clues:
+            continue
+        merged = set(clues)
+        rest = []
+        for c in clusters:
+            if c & merged:
+                merged |= c
+            else:
+                rest.append(c)
+        clusters = rest + [merged]
+    return len(clusters) >= 2
+
+
+def person_candidates(cur, records, roles=(), meta=None, scope=None, groups=None):
+    """이름 토큰 → 검색 가능한 chunk_id 목록. 빈 후보는 이름 토큰 검색으로 대체하지 않는다.
+
+    meta['person_candidates'][token] 은 원래 후보(조각) 수 그대로 (감사 로그·디버깅용).
+    후보가 2명 이상이면 needs_person_ask 로 되물을지 정한다: 되물으면 meta['ask_person'],
+    되묻지 않으면 meta['person_split'] 에 토큰을 남긴다 (답변에 '여러 명일 수 있음' 안내)."""
     scope_sql, scope_params = _scope_chunk_sql(scope)
     out = {}
     for r in records:
         token = r['token']
         if r['label'] != 'person' or token in out:
             continue
-        cur.execute("""SELECT DISTINCT COALESCE(reg_id, person_id), chunk_id
+        cur.execute("""SELECT DISTINCT COALESCE(reg_id, person_id), chunk_id, role, clues
             FROM rag.look_up
             WHERE token = %s AND (%s::text[] = '{}' OR role = ANY(%s::text[])""" + _UNKNOWN_ROLE_SQL() + """)""" + scope_sql + """
             ORDER BY 1, 2""", (token, list(roles), list(roles), *scope_params))
@@ -148,7 +198,12 @@ def person_candidates(cur, records, roles=(), meta=None, scope=None):
         if meta is not None:
             meta['person_candidates'][token] = len(identities)
             if len(identities) > 1:
-                meta['ask_person'] = True
+                if needs_person_ask([(row[0], row[2], row[3]) for row in rows], groups or {},
+                                    role_asked=bool(roles)):
+                    meta['ask_person'] = True
+                    meta.setdefault('person_ask_tokens', []).append(token)
+                else:
+                    meta.setdefault('person_split', []).append(token)
         out[token] = sorted({row[1] for row in rows})
     return out
 
@@ -260,6 +315,8 @@ def tag_masked(exc, masked_q, q_tokens):
 def _search_masked(query, k, conn, with_meta, dict_on, masked_q, q_tokens, q_records, reg_id=None, scope=None):
     meta = {"regions": [], "ask_region": None, "roles": [], "excluded": 0, "person_candidates": {},
             "ask_person": False, "person_scope": "registry" if reg_id else "name_role",
+            "person_split": [],        # 후보가 여러 조각이지만 되묻지 않고 답한 이름 토큰 (답변에 '여러 명일 수 있음' 안내)
+            "person_ask_tokens": [],   # 되묻기 판정이 난 이름 토큰 (needs_person_ask)
             "too_vague": False,        # CLR-08 찾을 단서가 없는 질문 (starter/clarify.py)
             "empty_reason": None,      # 결과 0건의 원인: person / role / region / token
             "empty_label": [],         # empty_reason=token 일 때 질문의 식별자 종류
@@ -308,8 +365,10 @@ def _search_masked(query, k, conn, with_meta, dict_on, masked_q, q_tokens, q_rec
                     meta["empty_reason"] = "person"      # CLR-03 선택한 확정 인물의 문서가 없음
                     return (masked_q, q_tokens, [], meta) if with_meta else (masked_q, q_tokens, [])
             else:
-                candidates = person_candidates(cur, q_records, candidate_roles, meta, scope) if dict_on else {}
-                if meta["ask_person"]:                                   # CLR-02 후보가 여러 명이면
+                all_groups = _rules(cur).role_group if dict_on and person_tokens else {}   # 되묻기 판정용 역할 → 그룹 (이름 질문만)
+                candidates = (person_candidates(cur, q_records, candidate_roles, meta, scope, all_groups)
+                              if dict_on else {})
+                if meta["ask_person"] or meta["person_split"]:           # CLR-02 후보가 여러 명이면
                     _narrow_candidates(cur, candidates, q_tokens, regions, candidate_roles, meta, scope,
                                        tails=clarify.tail_tokens(masked_q))   # 다른 조건(번호·끝자리·주소·지역)으로 좁혀 본다
             # 후보가 없을 때만 종료한다. 여러 후보의 검색 결과는 유지하고 답변 단계에서 보류한다.
@@ -496,8 +555,11 @@ def _narrow_candidates(cur, candidates, q_tokens, regions, roles, meta, scope=No
         if len(ids) == 1:                           # 한 명으로 좁혀지면
             candidates[token] = sorted({r[1] for r in rows})   # 그 사람의 청크만 검색
             meta["person_candidates"][token] = 1    # 후보 수 갱신
-        else:
+            if token in meta.get("person_split", ()):   # 한 명이면 '여러 명일 수 있음' 안내도 필요 없다
+                meta["person_split"].remove(token)
+        elif token in meta.get("person_ask_tokens", ()):   # 되묻기 판정이 난 이름만
             still = True                            # 0명이거나 여전히 여러 명 → 되묻기 유지
+        # 되묻기 판정이 아닌 이름(person_split)은 좁히지 못해도 그대로 답한다 (후보도 그대로)
     meta["ask_person"] = still                      # 모두 한 명으로 좁혀졌으면 되묻지 않는다
 
 
@@ -661,6 +723,8 @@ def main():
           f"역할이 달라 제외: {meta['excluded']}건  인물 후보 수: {meta['person_candidates'] or '없음'}\n")
     if meta.get("ask_person"):
         print("조건에 맞는 문서는 찾았지만 동일인 여부가 불분명한 후보가 여러 명입니다. 답변하려면 추가 단서가 필요합니다.")
+    elif meta.get("person_split"):
+        print(f"후보가 여러 조각이지만 되묻지 않고 답합니다 (같은 이름이 여러 명일 수 있음): {meta['person_split']}")
     if meta["ask_region"]:
         print(f"어느 지역의 {meta['ask_region']}인가요? 시·도를 함께 알려 주세요.")
     print(f"재질문 꼬리표: 막연한 질문={meta['too_vague']}  0건 원인={meta['empty_reason'] or '없음'}"   # CLR 판정 확인용

@@ -6,9 +6,11 @@
 
 판정 순서 (숫자가 작을수록 강함, 같은 순위끼리 다르면 unknown)
   1  화자 표기 '상담사 지우:' (ROLE-10), 항목명 '신청인: 홍길동' (ROLE-11)
-  2  직급 '홍길동 대리'·'심사역 홍길동' (ROLE-12·13), 서명 '인사팀 하람 드림' (ROLE-14)
+  2  직급 '홍길동 대리'·'심사역 홍길동' (ROLE-12·13), 서명 '인사팀 하람 드림'·자기소개 '여신관리팀 하람입니다' (ROLE-14)
   3  호칭 '홍길동 고객님'·'고객 홍길동'·'상담사 홍길동' (ROLE-12·13)
 단서는 같은 줄 안, 이름 앞뒤 3어절 안에서만 찾고 다른 이름을 넘어가지 않는다 (ROLE-17).
+이름 앞 단서(ROLE-12)는 문장 끝(. ? ! 뒤 공백)을 넘어가지 않는다: '허규하 고객님. 여신관리팀 천정윤입니다'의
+'고객님'은 앞 문장의 허규하를 부른 말이다 (12-03, holdout2 중도상환 안내문 50건이 고객으로 잘못 잡힘).
 """
 import re
 from dataclasses import dataclass, field
@@ -39,6 +41,8 @@ _ROLE_SUFFIX = ("문서", "정보", "관련", "건", "측", "쪽")
 _PUNCT = " \t,.;!?·()[]{}<>\"'|/~-"
 _TEAM_END = re.compile(r"[가-힣A-Za-z]+(?:팀|부|실|센터|본부|지점)\s*$")
 _SIGN_AFTER = re.compile(r"\s*(?:드림|올림)\s*$")
+_INTRO_AFTER = re.compile(r"\s*입니다(?=[.!,\s]|$)")    # 자기소개 '여신관리팀 천정윤입니다' (팀명 바로 뒤일 때만 씀)
+_SENT_END = re.compile(r"[.?!]\s")                      # 문장 끝 (이름 앞 단서 창을 여기서 자른다)
 _FIELD_BEFORE = re.compile(r"([가-힣]+(?: [가-힣]+)?)\s*[:：]\s*$")
 _NAME_JOSA_AFTER = re.compile(r"(?:께서|에게|한테|으로|께|은|는|이|가|을|를|의|도|만|와|과|로|에)(?![가-힣])")
 
@@ -138,7 +142,10 @@ def role_for_mention(text, start, end, rules, other_spans=()):
     # ROLE-12 이름 앞 / ROLE-13 이름 뒤: 3어절 안에서 가장 가까운 단서 하나씩
     if not any(rid == "ROLE-10" for _, _, rid in hits):
         # 이름 앞 단서는 조사 없이 맨 단어일 때만 ('직원이 홍길동 고객 …'의 '직원이'는 다른 사람)
-        for word in reversed(before.split()[-WINDOW:]):
+        # 앞 문장의 단서는 보지 않는다 ('허규하 고객님. 새봄카드 여신관리팀 천정윤입니다')
+        ends = [m.end() for m in _SENT_END.finditer(before)]
+        window = before[ends[-1]:] if ends else before
+        for word in reversed(window.split()[-WINDOW:]):
             role = _cue(word, rules, allow_josa=False)
             if role:
                 hits.append((_priority(role), role, "ROLE-12"))
@@ -150,8 +157,9 @@ def role_for_mention(text, start, end, rules, other_spans=()):
             if role:
                 hits.append((_priority(role), role, "ROLE-13"))
                 break
-    # ROLE-14 서명: '인사팀 하람 드림' (팀명이 있어야 함, 없으면 unknown)
-    if _TEAM_END.search(before) and _SIGN_AFTER.match(after):
+    # ROLE-14 서명 '인사팀 하람 드림'·자기소개 '여신관리팀 하람입니다' (팀명이 이름 바로 앞에 있어야 함, 없으면 unknown)
+    # 외부 회사 직원('○○상사 구매팀 홍길동입니다')도 직원으로 잡힌다: 외부 회사 목록이 없어 보류 (12-03)
+    if _TEAM_END.search(before) and (_SIGN_AFTER.match(after) or _INTRO_AFTER.match(after)):
         hits.append((TITLE_PRIORITY, "employee", "ROLE-14"))
 
     if not hits:
