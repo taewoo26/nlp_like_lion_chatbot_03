@@ -200,8 +200,13 @@ async function renderAnswer(bot, res, animate){
   if (res.suggestions && res.suggestions.length && !res.need_more) {
     const sg = document.createElement("div"); sg.className = "suggestions";
     sg.innerHTML = `<span style="font-size:12px;color:var(--ink2);width:100%">💬 이런 질문도 해보세요</span>` +
-      res.suggestions.map(s => `<button type="button">${esc(s)}</button>`).join("");
-    sg.addEventListener("click", e => { const b = e.target.closest("button"); if (!b || sendBtn.disabled) return; input.value = b.textContent; sendBtn.click(); });
+      res.suggestions.map(s => `<button type="button" data-q="${esc(s)}">${chipTokens(s)}</button>`).join("");   // 토큰은 답변처럼 칩으로 (원복 ON 이면 applyReveal 이 이름으로 바꾼다)
+    sg.addEventListener("click", e => {
+      const b = e.target.closest("button"); if (!b || sendBtn.disabled) return;
+      let q = b.dataset.q;                                                      // 원래 문장 (토큰 그대로)
+      b.querySelectorAll(".restored-tok").forEach(el => { q = q.split(el.dataset.token).join(el.textContent); });   // 원복된 이름만 이름으로 (부분 공개 '윤*영'은 토큰 유지)
+      input.value = q; sendBtn.click();
+    });
     bot.appendChild(sg);
   }
   if (!res.need_more) {

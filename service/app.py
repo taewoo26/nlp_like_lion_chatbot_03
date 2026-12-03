@@ -463,6 +463,7 @@ def ask(body: Ask, request: Request, user: dict = Depends(login_required)):
              "text": d.get("chunk_text", "")} for d in res["docs"]]   # 찾은 조각 전체 (재검사를 거친 것, 문서 팝업용)
     answer_text = res["answer"]
     masked_query = res["masked_query"]
+    suggestions = list(res.get("suggestions") or [])            # 후속 질문 제안 (LLM이 생성, 토큰이 들어 있을 수 있음)
     restored = False
 
     should_restore = (
@@ -471,7 +472,8 @@ def ask(body: Ask, request: Request, user: dict = Depends(login_required)):
         and _reveal_active(request, "full")                    # 원복이 켜져 있고 유지 시간 안일 때만
     )
     if should_restore and (answer_text or docs):
-        all_text = [answer_text or "", masked_query or ""] + [d["snippet"] for d in docs] + [d["text"] for d in docs]
+        all_text = ([answer_text or "", masked_query or ""] + [d["snippet"] for d in docs] + [d["text"] for d in docs]
+                    + suggestions)                              # 제안 버튼도 같은 규칙으로 복원 (맨 뒤에 붙인다)
         tokens_found = set()
         for t in all_text:
             tokens_found.update(_TOKEN_RE.findall(t))
@@ -487,6 +489,8 @@ def ask(body: Ask, request: Request, user: dict = Depends(login_required)):
             for i, d in enumerate(docs):
                 d["snippet"] = results[2 + i]
                 d["text"] = results[2 + len(docs) + i]          # 조각 전체도 같은 규칙으로 복원
+            base = 2 + 2 * len(docs)
+            suggestions = [results[base + i] or s for i, s in enumerate(suggestions)]
             restored = True
 
     return {"request_id": request_id, "masked_query": masked_query, "query_tokens": res["query_tokens"],
@@ -496,7 +500,7 @@ def ask(body: Ask, request: Request, user: dict = Depends(login_required)):
             "clarify_code": res.get("clarify_code"),            # 재질문 원인 (starter/clarify.py)
             "need_more": bool(res.get("clarify_code")),         # True 면 화면이 '조건 확인 필요'로 표시하고 다음 질문에 이 request_id 를 붙인다
             "merged": bool(res.get("merged")),
-            "suggestions": res.get("suggestions", []),            # 후속 질문 제안 (LLM이 생성)
+            "suggestions": suggestions,                           # 후속 질문 제안 (LLM이 생성, 원복 ON 이면 복원)
             "expanded_query": res.get("expanded_query")}           # 쿼리 확장 결과 (짧은 질문 → 검색어 확장)
 
 

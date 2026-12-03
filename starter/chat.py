@@ -194,6 +194,9 @@ def _post_llm(payload, retries=5):
         return r
 
 
+PERSON_SPLIT_NOTICE = ("※ 같은 이름을 가진 사람이 여러 명일 수 있습니다. "
+                       "문서마다 같은 사람인지는 확인되지 않았으니 담당자·날짜 등을 함께 확인해 주세요.")
+
 KEY_ROTATED_NOTICE = ("※ 개인정보 보호 키가 교체되어 이전 질문은 이어받지 않았습니다. "
                       "필요하면 처음 질문을 다시 입력해 주세요.")
 
@@ -307,6 +310,9 @@ def _answer(masked_q, q_tokens, docs, meta, history=None):
     has_person = any(t.startswith("<PERSON_") for t in q_tokens)   # 질문에 이름이 있는지
     if meta["excluded"] and not has_person:        # ROLE-43 실명 없이 건수만 안내 (이름이 있으면 다른 역할의 존재가 드러나므로 생략)
         result["notice"] = f"요청한 역할과 다른 문서 {meta['excluded']}건은 제외했습니다."
+    split = bool(meta.get("person_split"))         # 후보가 여러 조각인데 되묻지 않고 답하는 이름 (search.needs_person_ask)
+    if split:
+        result["notice"] = PERSON_SPLIT_NOTICE
     if meta["regions"]:                            # 문서 주소는 토큰이라 LLM이 지역을 확인할 수 없다
         token_note += ("\n(시스템 확인) 질문의 지역 조건은 검색 단계에서 이미 확인했고, 그 지역 문서만 드렸습니다. "
                        "문서의 주소는 <ADDRESS_…> 토큰으로 가려져 있으니 지역은 다시 따지지 말고 나머지 질문에 답하세요.")
@@ -362,6 +368,8 @@ def _answer(masked_q, q_tokens, docs, meta, history=None):
     if withheld and not blocked:                   # CLR-09 문서는 찾았지만 요청한 정보가 없음
         result["answer"] += "\n\n" + clarify.withheld_hint(len(result["docs"]))   # 무엇을 보충할지 덧붙인다
         result["clarify_code"] = "withheld"        # 화면에서 '조건 확인 필요'로 표시
+    elif split and not blocked and result["answer"]:   # 답변을 냈으면 화면에도 보이도록 답변 끝에 안내를 붙인다
+        result["answer"] += "\n\n" + PERSON_SPLIT_NOTICE
     return result
 
 
