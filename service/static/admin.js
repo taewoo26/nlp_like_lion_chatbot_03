@@ -47,6 +47,7 @@ function showPage(id){
   if(id === "users") loadUsers(1);
   if(id === "feedback") loadFeedback(1);
   if(id === "detection-review") loadDetectionReview(1);
+  if(id === "keys") loadKeys();
   const sidebarId = (id === "upload") ? "docs" : id;
   document.querySelectorAll(".sidebar nav a").forEach(a => {
     a.classList.toggle("active", a.getAttribute("href") === "#" + sidebarId);
@@ -2367,11 +2368,220 @@ function toggleUserActive(userId, active, btn){
     const me = await res.json();
     const user = me.user;
     EMPLOYEE_ID = user.user_id;
+    if(user.is_admin) document.getElementById("navKeys").hidden = false;   // 키 관리는 보안 관리자만 (서버도 확인)
     applyWatermark();
     DojangSession.start(me.session_remaining, {timerEl: document.getElementById("timer"), pillEl: document.getElementById("timerPill"), extendBtn: document.getElementById("extendBtn")});   // 서버 기준 남은 시간
     if(me.reveal && me.reveal.mode === "full" && me.reveal.reason) setRestoreModeUI(true);   // 새로고침 전에 켠 복원 모드가 남아 있으면 그대로
   } catch(e){ showAdminToast("사용자 정보를 불러오지 못했어요.", "fail"); }
 })();
+
+/* ── 키 관리 (HMAC 키 교체) ── */
+const KEY_STAGES = ["새 키 준비", "사전 점검", "교체 실행", "마무리"];
+const KEY_APPLY_STEPS = ["잠금 대기", "대응표·계획", "치환", "검증", "커밋"];
+const KEY_STEP_NAMES = {prepare: "새 키 준비", dry_run: "사전 점검", apply: "교체 실행", finish: "마무리"};
+const KEY_TABLE_NAMES = {token_map: "토큰 사전", chunks: "청크", person_info: "인물", look_up: "인물 조회",
+                         doc_meta: "문서 메타", phone_tail: "끝자리 토큰"};
+let _keysState = null, _keysDryOk = null, _keysJobId = null, _keysPoll = null;
+
+async function keysFetch(url, opts){
+  const res = await fetch(url, opts);
+  let body = null; try { body = await res.json(); } catch(e){}
+  if(res.status === 401){ window.location.href = "/login"; throw new Error("로그인이 필요합니다."); }
+  if(!res.ok) throw new Error((body && body.detail) || ("오류 " + res.status));
+  return body;
+}
+
+async function loadKeys(){
+  const notice = document.getElementById("keysNotice");
+  try {
+    _keysState = await keysFetch("/api/admin/keys/status");
+    notice.innerHTML = "";
+    renderKeys();
+    if(_keysState.running_job && !_keysPoll){ _keysJobId = _keysState.running_job.job_id; keysStartPoll(); }
+  } catch(e){
+    notice.innerHTML = '<div class="process-note" style="color:var(--ink-red);margin:0 0 16px">' + esc(e.message) + '</div>';
+  }
+}
+
+function keysStage(s){
+  const pending = s.versions.find(v => v.status === "pending");
+  if(pending) return {idx: _keysDryOk === pending.version ? 2 : 1, pending};
+  if(s.versions.some(v => v.status === "retired" && v.has_key)) return {idx: 3};   // 교체는 끝났고 키 파일에 옛 키가 남음
+  return {idx: 0};
+}
+
+function keysCounts(obj){
+  return Object.entries(obj || {}).map(([k, v]) => (KEY_TABLE_NAMES[k] || k) + " " + v).join(" · ") || "-";
+}
+
+function renderKeys(){
+  const s = _keysState;
+  document.getElementById("keysPhrase").textContent = s.confirm_phrase;
+  const notes = [];
+  if(s.env_leftover && s.env_leftover.length) notes.push(".env 에 키 줄이 남아 있어요 (" + s.env_leftover.join(", ") + "). 키 파일로 옮기세요.");
+  if(s.history_error) notes.push("교체 이력 표를 읽지 못했어요. infra/init/10_key_rotation_log.sql 을 실행했는지 확인하세요.");
+  if(s.versions.some(v => v.key_mismatch)) notes.push("키 파일의 키가 DB 에 기록된 fingerprint 와 다른 번호가 있어요 (★).");
+  document.getElementById("keysNotice").innerHTML = notes.map(n => '<div class="process-note" style="color:var(--warn);margin:0 0 12px">⚠ ' + esc(n) + '</div>').join("");
+
+  const badge = {active: "badge-ok", pending: "badge-wait", retired: ""};
+  const label = {active: "사용 중", pending: "준비됨", retired: "폐기"};
+  document.getElementById("keysVersionBody").innerHTML = s.versions.slice().reverse().map(v =>
+    '<tr><td>' + v.version + '</td>' +
+    '<td><span class="badge ' + (badge[v.status] || "") + '" style="' + (v.status === "retired" ? "background:var(--bg2);color:var(--ink2)" : "") + '">' + (label[v.status] || esc(v.status)) + '</span></td>' +
+    '<td><code>' + esc(v.fingerprint || "(미확인)") + '</code></td>' +
+    '<td>' + (v.has_key ? (v.key_mismatch ? "있음 ★다른 키" : "있음") : "없음") + '</td>' +
+    '<td>' + fmtTime(v.activated_at) + '</td><td>' + fmtTime(v.retired_at) + '</td></tr>').join("");
+
+  const running = !!s.running_job || s.busy;
+  const st = keysStage(s);
+  document.getElementById("keysStageSteps").innerHTML = KEY_STAGES.map((n, i) =>
+    '<span class="ps ' + (i < st.idx ? "done" : (i === st.idx ? "current" : "")) + '">' + (i + 1) + ". " + n + '</span>').join("");
+  const stageText = running ? "진행 중…" :
+    st.idx === 0 ? "교체할 준비가 되면 새 키를 만드세요" :
+    st.idx === 1 ? st.pending.version + "번 키 준비됨 · 사전 점검을 하세요" :
+    st.idx === 2 ? st.pending.version + "번으로 교체할 수 있어요" : "교체 완료 · 마무리가 남았어요";
+  const stEl = document.getElementById("keysStageText");
+  stEl.textContent = stageText;
+  stEl.className = "status-text " + (st.idx === 0 && !running ? "ok" : "wait");
+
+  document.getElementById("keysPrepareBtn").disabled = running || st.idx !== 0;
+  document.getElementById("keysDryRunBtn").disabled = running || !st.pending;
+  document.getElementById("keysFinishBtn").disabled = running || st.idx !== 3;
+  document.getElementById("keysApplyBtn").disabled = running || st.idx !== 2;
+  document.getElementById("keysApplyCard").style.opacity = (st.idx === 2 || running) ? "1" : ".55";
+  ["keysPrepareBtn", "keysDryRunBtn", "keysFinishBtn", "keysApplyBtn"].forEach(id => {
+    const b = document.getElementById(id); b.style.opacity = b.disabled ? ".45" : ""; b.style.cursor = b.disabled ? "not-allowed" : "";
+  });
+
+  const hist = s.history || [];
+  document.getElementById("keysHistoryBody").innerHTML = hist.length ? hist.map(h => {
+    const secs = h.seconds || {};
+    const total = secs["전체"] ?? secs["전체(커밋 전)"] ?? secs["계산"] ?? secs["문서 메타"];
+    const ok = h.result === "success";
+    return '<tr><td>' + fmtTime(h.created_at) + '</td><td>' + (KEY_STEP_NAMES[h.step] || esc(h.step)) + '</td>' +
+      '<td>' + esc(h.actor) + '</td>' +
+      '<td>' + (h.from_version != null ? h.from_version + " → " : "") + (h.to_version ?? "-") + '</td>' +
+      '<td style="font-size:12.5px">' + esc(keysCounts(h.rows_changed)) + '</td>' +
+      '<td>' + (total != null ? total : "-") + '</td>' +
+      '<td><span class="badge ' + (ok ? "badge-ok" : "badge-fail") + '"' + (h.error_summary ? ' title="' + esc(h.error_summary) + '"' : "") + '>' + (ok ? "성공" : "실패") + '</span></td></tr>';
+  }).join("") : '<tr><td colspan="7" style="text-align:center;color:var(--ink2);padding:32px">아직 이력이 없어요.</td></tr>';
+}
+
+function keysShowResult(html, isError){
+  const el = document.getElementById("keysResult");
+  el.style.color = isError ? "var(--ink-red)" : "var(--ink)";
+  el.innerHTML = html;
+}
+
+async function keysRun(btnId, url, onOk){
+  const btn = document.getElementById(btnId);
+  const text = btn.textContent;
+  btn.disabled = true; btn.textContent = "처리 중…";
+  try {
+    const r = await keysFetch(url, {method: "POST"});
+    onOk(r);
+  } catch(e){
+    keysShowResult(esc(e.message), true);
+  } finally {
+    btn.textContent = text;
+    await loadKeys();
+  }
+}
+
+function keysPrepare(){
+  keysRun("keysPrepareBtn", "/api/admin/keys/prepare", r => {
+    _keysDryOk = null;
+    keysShowResult((r.already ? "이미 준비된 키가 있어요: " : "새 키를 준비했어요: ") + r.version +
+      "번 (fingerprint <code>" + esc(r.fingerprint) + "</code>). 키 파일에 저장했고, 이 서버는 재시작 없이 새 키를 써요.");
+  });
+}
+
+function keysDryRun(){
+  keysRun("keysDryRunBtn", "/api/admin/keys/dry-run", r => {
+    _keysDryOk = r.to;
+    keysShowResult("사전 점검 통과: " + r.from + "번 → " + r.to + "번 · 대응 누락·충돌 0건 · 계산 " +
+      r.seconds["계산"].toFixed(2) + "초<br>바뀔 행: " + esc(keysCounts(r.rows_changed)) +
+      (r.log_warning ? '<br><span style="color:var(--warn)">⚠ ' + esc(r.log_warning) + '</span>' : ""));
+  });
+}
+
+function keysFinish(){
+  keysRun("keysFinishBtn", "/api/admin/keys/finish", r => {
+    keysShowResult("마무리 완료: 키 파일과 서버 메모리에서 옛 키(" + (r.removed.join(", ") || "없음") + "번)를 지웠고, 문서 메타 파일을 다시 만들었어요 (" +
+      r.seconds["문서 메타"].toFixed(2) + "초)." +
+      (r.stale_outputs.length ? '<br><span style="color:var(--ink2)">옛 토큰이 남은 산출물(다음 적재 때 새로 만들어짐): ' + esc(r.stale_outputs.join(", ")) + '</span>' : "") +
+      (r.log_warning ? '<br><span style="color:var(--warn)">⚠ ' + esc(r.log_warning) + '</span>' : ""));
+  });
+}
+
+async function keysApply(){
+  const err = document.getElementById("keysApplyError");
+  const pw = document.getElementById("keysPw").value;
+  const confirmText = document.getElementById("keysConfirm").value.trim();
+  err.textContent = "";
+  if(!pw){ err.textContent = "비밀번호를 입력해 주세요."; return; }
+  if(confirmText !== _keysState.confirm_phrase){ err.textContent = "확인 문구 '" + _keysState.confirm_phrase + "'를 정확히 입력해 주세요."; return; }
+  const btn = document.getElementById("keysApplyBtn");
+  btn.disabled = true;
+  try {
+    const job = await keysFetch("/api/admin/keys/apply", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({password: pw, confirm: confirmText}),
+    });
+    document.getElementById("keysPw").value = "";
+    document.getElementById("keysConfirm").value = "";
+    _keysJobId = job.job_id;
+    renderKeysJob(job);
+    keysStartPoll();
+    await loadKeys();
+  } catch(e){
+    err.textContent = e.message;
+    btn.disabled = false;
+  }
+}
+
+function keysStartPoll(){
+  if(_keysPoll) clearInterval(_keysPoll);
+  _keysPoll = setInterval(keysPollOnce, 1000);
+  keysPollOnce();
+}
+
+async function keysPollOnce(){
+  if(!_keysJobId) return;
+  try {
+    const job = await keysFetch("/api/admin/keys/jobs/" + _keysJobId);
+    renderKeysJob(job);
+    if(job.status !== "running"){
+      clearInterval(_keysPoll); _keysPoll = null;
+      _keysDryOk = null;
+      await loadKeys();
+    }
+  } catch(e){
+    clearInterval(_keysPoll); _keysPoll = null;
+    document.getElementById("keysJob").innerHTML = '<div style="color:var(--ink-red);font-size:13px">' + esc(e.message) + '</div>';
+  }
+}
+
+function renderKeysJob(job){
+  const done = job.status === "done", fail = job.status === "failed", running = job.status === "running";
+  const seen = (job.steps || []).map(x => x.name);
+  const cur = seen.length ? seen[seen.length - 1] : null;
+  let html = '<div class="process-steps">' + KEY_APPLY_STEPS.map(n => {
+    const reached = seen.includes(n);
+    const cls = done ? "done" : (n === cur && running ? "current" : (reached && n !== cur ? "done" : ""));
+    return '<span class="ps ' + cls + '"' + (fail && n === cur ? ' style="background:var(--ink-red);color:#fff"' : '') + '>' + n + '</span>';
+  }).join("") + '</div>';
+  if(running) html += '<div style="margin-top:10px;font-size:13px;color:var(--ink2)">⏳ ' + esc(job.step) + ' …</div>';
+  if(done){
+    const r = job.result;
+    html += '<div style="margin-top:10px;font-size:13px;color:var(--ok)">교체 완료: ' + r.from + '번 → ' + r.to + '번 (fingerprint <code>' + esc(r.fingerprint) + '</code>) · 전체 ' + r.seconds["전체"] + '초</div>' +
+      '<div style="margin-top:4px;font-size:12.5px;color:var(--ink2)">바뀐 행: ' + esc(keysCounts(r.rows_changed)) + ' · 단계별(초): ' +
+      esc(Object.entries(r.seconds).map(([k, v]) => k + " " + v).join(", ")) + '</div>' +
+      '<div style="margin-top:4px;font-size:12.5px;color:var(--ink2)">결과를 확인한 뒤 "4. 마무리"로 옛 키를 지우세요.</div>';
+  }
+  if(fail) html += '<div style="margin-top:10px;font-size:13px;color:var(--ink-red)">교체 실패, 모두 되돌렸어요: ' + esc(job.error || "") + '</div>';
+  document.getElementById("keysJob").innerHTML = html;
+}
 
 /* ── 탐지 검수 ── */
 async function loadDetectionReview(page){

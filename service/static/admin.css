@@ -33,6 +33,7 @@ header{grid-column:1/-1;display:flex;align-items:center;justify-content:space-be
 .sidebar nav{display:flex;flex-direction:column;gap:2px;padding:0 10px}
 .sidebar nav a{display:flex;align-items:center;gap:10px;padding:10px 14px;border-radius:10px;text-decoration:none;color:var(--ink);font-size:14.5px;transition:background .15s}
 .sidebar nav a:hover{background:var(--bg2)}
+.sidebar nav a[hidden]{display:none}   /* display:flex 가 hidden 속성을 덮어쓰지 않게 (키 관리 메뉴) */
 .sidebar nav a.active{background:var(--cap);color:#fff;font-weight:600}
 .sidebar nav a .icon{width:20px;text-align:center;font-size:15px}
 .sidebar-footer{padding:16px 20px;font-size:12px;color:var(--ink2);line-height:1.5}

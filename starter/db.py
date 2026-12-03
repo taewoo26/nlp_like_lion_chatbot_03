@@ -90,3 +90,18 @@ def restore_conn():
     # 로그인 판정과 같은 접속(app_search). SEARCH_DSN 이 없으면 관리자 계정으로 대체된다.
     return psycopg.connect(config.AUTH_DSN, autocommit=False, connect_timeout=5,
                            options="-c statement_timeout=30000")
+
+
+def active_key_version(cur):
+    """지금 쓰는 HMAC 키 번호 (policy.key_state 의 active 1개, infra/init/09_key_state.sql).
+    이 프로세스의 그 번호 키가 DB 에 적힌 fingerprint 와 다르면 멈춘다 (다른 키로 토큰을 만들지 않게).
+    fingerprint 가 아직 비어 있으면(교체 전 초기 상태) 확인을 건너뛴다."""
+    from . import pii_pipeline
+    cur.execute("SELECT version, fingerprint FROM policy.key_state WHERE status = 'active'")
+    row = cur.fetchone()
+    if row is None:
+        raise RuntimeError("활성 HMAC 키 버전이 없습니다 (policy.key_state). infra/init/09_key_state.sql 을 실행하세요.")
+    version, fingerprint = row
+    if fingerprint and pii_pipeline.key_fingerprint(version) != fingerprint:
+        raise RuntimeError(f"HMAC 키 {version}번이 DB 에 적힌 키와 다릅니다. .env 의 HMAC_KEY_V{version} 을 확인하세요.")
+    return version

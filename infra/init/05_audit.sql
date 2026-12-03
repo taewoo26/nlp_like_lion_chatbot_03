@@ -138,6 +138,7 @@ DECLARE
     v_orig    text[];
     v_qtokens text[];
     v_docs    text[];
+    v_kver    integer;
 BEGIN
     SELECT access_level INTO v_level
       FROM policy.users
@@ -147,11 +148,16 @@ BEGIN
         RAISE EXCEPTION '복원 권한이 없습니다 (user_id=%)', p_user_id USING ERRCODE = '42501';
     END IF;
 
-    SELECT query_tokens, returned_doc_ids INTO v_qtokens, v_docs
+    SELECT query_tokens, returned_doc_ids, key_version INTO v_qtokens, v_docs, v_kver
       FROM audit.query_log
      WHERE request_id = p_request_id AND user_id = p_user_id;
     IF NOT FOUND THEN
         RAISE EXCEPTION '본인 질문이 아니거나 없는 요청입니다 (request_id=%)', p_request_id USING ERRCODE = '42501';
+    END IF;
+
+    -- 2026-12-01 키 교체: 질문을 가명처리한 키 번호가 지금 번호와 다르면 그 질문의 토큰은 옛 토큰이므로 거절 (기록 없음)
+    IF COALESCE(v_kver, 1) IS DISTINCT FROM (SELECT version FROM policy.key_state WHERE status = 'active') THEN
+        RAISE EXCEPTION '키가 교체되어 이 질문의 토큰은 복원할 수 없습니다 (request_id=%)', p_request_id USING ERRCODE = 'RK001';
     END IF;
 
     SELECT label, originals INTO v_label, v_orig
@@ -261,6 +267,7 @@ DECLARE
     v_orig    text[];
     v_qtokens text[];
     v_docs    text[];
+    v_kver    integer;
 BEGIN
     SELECT access_level INTO v_level
       FROM policy.users
@@ -270,11 +277,16 @@ BEGIN
         RAISE EXCEPTION '부분 공개 권한이 없습니다 (user_id=%)', p_user_id USING ERRCODE = '42501';
     END IF;
 
-    SELECT query_tokens, returned_doc_ids INTO v_qtokens, v_docs
+    SELECT query_tokens, returned_doc_ids, key_version INTO v_qtokens, v_docs, v_kver
       FROM audit.query_log
      WHERE request_id = p_request_id AND user_id = p_user_id;
     IF NOT FOUND THEN
         RAISE EXCEPTION '본인 질문이 아니거나 없는 요청입니다 (request_id=%)', p_request_id USING ERRCODE = '42501';
+    END IF;
+
+    -- 2026-12-01 키 교체: 질문을 가명처리한 키 번호가 지금 번호와 다르면 그 질문의 토큰은 옛 토큰이므로 거절 (기록 없음)
+    IF COALESCE(v_kver, 1) IS DISTINCT FROM (SELECT version FROM policy.key_state WHERE status = 'active') THEN
+        RAISE EXCEPTION '키가 교체되어 이 질문의 토큰은 복원할 수 없습니다 (request_id=%)', p_request_id USING ERRCODE = 'RK001';
     END IF;
 
     SELECT label, originals INTO v_label, v_orig

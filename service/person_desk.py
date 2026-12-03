@@ -383,6 +383,15 @@ def make_router(admin_required):
         return {pid: {"person_id": pid, "reg_id": reg, "status": st, "info_label": list(info), "evidence": ev or {}}
                 for pid, reg, st, info, ev in vcur.fetchall()}
 
+    def _key_version(rcur):
+        """지금 쓰는 HMAC 키 번호 (policy.key_state, 키 교체 기능). 표가 없는 예전 DB 면 1."""
+        rcur.execute("SELECT to_regclass('policy.key_state')")
+        if rcur.fetchone()[0] is None:
+            return 1
+        rcur.execute("SELECT version FROM policy.key_state WHERE status = 'active'")
+        row = rcur.fetchone()
+        return row[0] if row else 1
+
     def _write(vconn, vcur, rconn, rcur, user, rows, touched, target_rows, manual, log_note,
                attach_pids=(), identifier=None, extra=(), apart_pids=()):
         """같은 사람으로 묶어 저장한다 (붙이기·합치기·별개 확정이 함께 쓴다). 기존 규칙을 그대로 따른다:
@@ -390,6 +399,7 @@ def make_router(admin_required):
         - not_same_as 는 기존처럼 '양쪽 행 모두'에 적는다 (값 'manual' = 관리자 판정).
         - 결정 기록은 evidence.manual 하나에만 더한다. 취소용 이전 상태(prev)는 한 단계만 둔다 (겹쳐 쌓지 않음).
         순서: vault 확정 → look_up·감사 로그. look_up 이 실패하면 vault 를 되돌린다."""
+        key_now = _key_version(rcur)                     # 지금 키 번호 (이전 상태와 함께 저장)
         touched = list(dict.fromkeys(touched))
         reg_id = next((r["reg_id"] for r in target_rows if r["reg_id"]), None)
         members = set(touched)                            # 결정 뒤 같은 reg 가 될 행 전부
@@ -441,7 +451,8 @@ def make_router(admin_required):
                     prev_ev["manual"] = {k: v for k, v in old.items() if k != "prev"}
                 ev["manual"] = dict(record, prev={"reg_id": r["reg_id"], "status": r["status"],
                                                   "info_label": r["info_label"], "evidence": prev_ev,
-                                                  "look_up": prev_lookup.get(pid, [])})
+                                                  "look_up": prev_lookup.get(pid, []),
+                                                  "key_version": key_now})   # 이 토큰들을 만든 키 번호 (키 교체 뒤엔 되살리지 않음)
                 info = list(r["info_label"])
                 if pid in attach_pids and identifier and identifier not in info:
                     info.append(identifier)               # 이 행의 단서에 식별자를 더한다
@@ -647,8 +658,11 @@ def make_router(admin_required):
             pids = [r[0] for r in rows]
             old_regs = {r[1] for r in rows if r[1]}
             plans = {}
+            key_now = _key_version(rcur)                  # 지금 키 번호
             for pid, reg, info, ev, m in rows:
                 prev = m.get("prev")
+                if prev and prev.get("key_version", 1) != key_now:
+                    prev = None                           # 그 사이 키가 교체됨: 저장된 옛 토큰은 되살리지 않고 '미정'으로
                 if prev:                                  # 저장된 이전 상태로
                     p_reg = prev["reg_id"] if prev["reg_id"] in regs else None
                     status = prev["status"] if (p_reg or prev["status"] != "resolved") else "unresolved"

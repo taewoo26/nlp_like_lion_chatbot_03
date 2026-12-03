@@ -7,6 +7,14 @@ from dotenv import load_dotenv
 ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT / ".env")
 
+# HMAC 키 파일 (선택). .env 에 HMAC_KEY_FILE=<경로> 가 있으면 키 줄(HMAC_KEY, HMAC_KEY_VERSION, HMAC_KEY_V{n})을
+# 그 파일에서 읽는다. 레포 밖에 두면 .env 공유·백업·DB 컨테이너(env_file)로 키가 함께 나가지 않는다.
+# 없으면 지금처럼 .env 가 키 파일이다. 상대 경로는 레포 루트 기준.
+_key_file = os.getenv("HMAC_KEY_FILE")
+KEY_FILE = (ROOT / Path(_key_file).expanduser()) if _key_file else ROOT / ".env"
+if _key_file and KEY_FILE.is_file():
+    load_dotenv(KEY_FILE)
+
 
 def env(name, default=None):
     return os.getenv(name, default)

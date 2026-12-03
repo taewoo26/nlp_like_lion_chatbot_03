@@ -41,6 +41,7 @@
         <a href="#feedback"><span class="icon">💬</span>피드백</a>
         <a href="#logs"><span class="icon">📋</span>질의·감사 로그</a>
         <a href="#users"><span class="icon">👥</span>사용자 권한</a>
+        <a href="#keys" id="navKeys" hidden><span class="icon">🔑</span>키 관리</a>
       </nav>
     </div>
     <div class="sidebar-footer">관리실은 Lv2 전용이에요.</div>
@@ -724,6 +725,62 @@
         <tbody id="usersBody"></tbody>
       </table>
       <div class="pagination" id="usersPagination"></div>
+    </section>
+    <!-- ═══ 키 관리 (보안 관리자 is_admin 전용, 설계 문서 'HMAC 키 교체 설계안' 3단계) ═══ -->
+    <section id="page-keys" class="page-section">
+      <div class="main-header">
+        <h2>HMAC 키 관리</h2>
+        <span class="scope">보안 관리자 전용 · 키 값은 화면에 표시하지 않아요 (fingerprint 만)</span>
+      </div>
+      <div id="keysNotice"></div>
+      <table class="data-table" style="margin-bottom:20px">
+        <thead>
+          <tr><th>번호</th><th>상태</th><th>fingerprint</th><th>키 파일에 키</th><th>활성화</th><th>폐기</th></tr>
+        </thead>
+        <tbody id="keysVersionBody">
+          <tr><td colspan="6" style="text-align:center;color:var(--ink2);padding:32px">불러오는 중…</td></tr>
+        </tbody>
+      </table>
+
+      <div class="process-card">
+        <div class="process-header"><strong>키 교체 절차</strong><span class="status-text" id="keysStageText"></span></div>
+        <div class="process-steps" id="keysStageSteps"></div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px">
+          <button class="btn-primary" id="keysPrepareBtn" onclick="keysPrepare()">1. 새 키 준비</button>
+          <button class="btn-primary" id="keysDryRunBtn" onclick="keysDryRun()">2. 사전 점검</button>
+          <button class="btn-primary" id="keysFinishBtn" onclick="keysFinish()">4. 마무리</button>
+        </div>
+        <div class="process-note">새 키 준비 → 사전 점검(바뀔 행 수·충돌 검사, DB 변경 없음) → 교체 실행 → 마무리(키 파일의 옛 키 삭제, 서버 메모리의 옛 키 삭제, 문서 메타 파일 다시 만들기) 순서로 진행해요.</div>
+        <div id="keysResult" style="margin-top:14px;font-size:13px"></div>
+      </div>
+
+      <div class="process-card" id="keysApplyCard">
+        <div class="process-header"><strong>3. 교체 실행</strong></div>
+        <p style="font-size:13px;color:var(--ink2);margin:0 0 12px">모든 토큰을 새 키 값으로 한 번에 바꿔요. 검색은 계속되고, 적재·업로드는 교체가 끝날 때까지 기다려요. 검증에 실패하면 전부 되돌려요. 교체 전 질문은 실명 복원·이어 묻기가 막혀요.</p>
+        <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:end">
+          <div class="filter-group">
+            <label for="keysPw">비밀번호 (2차 인증)</label>
+            <input type="password" id="keysPw" autocomplete="current-password">
+          </div>
+          <div class="filter-group">
+            <label for="keysConfirm">확인 문구: <b id="keysPhrase">키 교체</b></label>
+            <input type="text" id="keysConfirm" autocomplete="off">
+          </div>
+          <button class="btn-primary" id="keysApplyBtn" style="background:var(--ink-red);box-shadow:none" onclick="keysApply()">교체 실행</button>
+        </div>
+        <div id="keysApplyError" style="margin-top:10px;font-size:13px;color:var(--ink-red)"></div>
+        <div id="keysJob" style="margin-top:14px"></div>
+      </div>
+
+      <h3 style="font-size:15px;margin:24px 0 10px">교체 이력</h3>
+      <table class="data-table">
+        <thead>
+          <tr><th>시각</th><th>단계</th><th>실행자</th><th>번호</th><th>바뀐 행</th><th>시간(초)</th><th>결과</th></tr>
+        </thead>
+        <tbody id="keysHistoryBody">
+          <tr><td colspan="7" style="text-align:center;color:var(--ink2);padding:32px">-</td></tr>
+        </tbody>
+      </table>
     </section>
   </main>
 

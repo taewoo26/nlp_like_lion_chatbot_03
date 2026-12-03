@@ -529,10 +529,14 @@ def _keyword_miss(q_terms, docs):
     """질문의 의미 있는 키워드가 찾은 문서 어디에도 없으면 True (CLR-07).
 
     지역 이름(서울특별시·강서구)과 역할 말(고객·직원)은 뺀다: 지역은 지역 필터가, 역할은 역할 필터가 이미 확인했고,
-    문서 본문의 주소는 <ADDRESS_…> 토큰이라 지역 이름이 글자로 남아 있지 않기 때문 (넣으면 맞는 문서도 '불일치'로 판정)."""
+    문서 본문의 주소는 <ADDRESS_…> 토큰이라 지역 이름이 글자로 남아 있지 않기 때문 (넣으면 맞는 문서도 '불일치'로 판정).
+    벡터 유사도가 충분히 높으면 키워드 불일치를 무시한다 (KEYWORD_MISS_THRESHOLD, 기본 0.35)."""
     terms = clarify.condition_free_terms(q_terms)   # 막연한 말·지역 이름·역할 말을 뺀 키워드
     if not terms:                                   # 볼 키워드가 없으면 판단하지 않는다
         return False                                # (CLR-08 이 따로 처리)
+    threshold = float(config.env("KEYWORD_MISS_THRESHOLD", "0.35"))
+    if docs and docs[0].get("score", 0) >= threshold:
+        return False
     return not any(terms & extract_terms(d["masked_text"]) for d in docs)   # 한 문서라도 겹치면 False
 
 

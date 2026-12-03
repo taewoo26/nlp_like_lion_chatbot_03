@@ -62,6 +62,33 @@ doc_types:
   법인카드소명: { min_level: 2, category: 직원개인, rationale: "직원 개인의 비용 소명" }
   인사발령: { min_level: 0, category: 공개, rationale: "전사 공지 문서 (11-26: Lv2→0)" }
   채용메일: { min_level: 1, category: 내부업무, rationale: "인사팀 채용 담당 업무. 담당 팀은 항상 인사팀 (11-26: Lv2→1, 직원개인→내부업무)" }
+  # ---- holdout2 Lv0 ----
+  빈문서: { min_level: 0, category: 공개, rationale: "내용 없는 빈 문서" }
+  사내동호회공지: { min_level: 0, category: 공개, rationale: "전사 공지 성격" }
+  # ---- holdout2 Lv1 (고객업무) ----
+  고객방문상담: { min_level: 1, category: 고객업무, rationale: "고객 방문 상담 기록" }
+  리볼빙해지요청: { min_level: 1, category: 고객업무, rationale: "고객 해지 요청" }
+  사망자카드해지: { min_level: 1, category: 고객업무, rationale: "고객 카드 해지 처리" }
+  영문고객메일: { min_level: 1, category: 고객업무, rationale: "고객 영문 메일" }
+  이의제기회신: { min_level: 1, category: 고객업무, rationale: "고객 이의 제기 회신" }
+  중도상환문의: { min_level: 1, category: 고객업무, rationale: "고객 상환 문의" }
+  채무조정상담: { min_level: 1, category: 고객업무, rationale: "고객 채무 조정 상담" }
+  챗봇상담로그: { min_level: 1, category: 고객업무, rationale: "챗봇 고객 상담 기록" }
+  카드배송문의: { min_level: 1, category: 고객업무, rationale: "고객 카드 배송 문의" }
+  콜백요청목록: { min_level: 1, category: 고객업무, rationale: "고객 콜백 요청" }
+  포인트이관신청: { min_level: 1, category: 고객업무, rationale: "고객 포인트 이관 신청" }
+  한도일시상향: { min_level: 1, category: 고객업무, rationale: "고객 한도 상향 요청" }
+  해외결제차단해제: { min_level: 1, category: 고객업무, rationale: "고객 해외결제 차단 해제" }
+  # ---- holdout2 Lv1 (내부업무) ----
+  결재보고서: { min_level: 1, category: 내부업무, rationale: "내부 결재 보고" }
+  교육이수보고: { min_level: 1, category: 내부업무, rationale: "직원 교육 이수 보고" }
+  법인카드신규발급: { min_level: 1, category: 내부업무, rationale: "법인카드 발급 업무" }
+  상담품질평가: { min_level: 1, category: 내부업무, rationale: "내부 상담 품질 평가" }
+  시스템장애보고: { min_level: 1, category: 내부업무, rationale: "내부 시스템 장애 보고" }
+  지점업무일지: { min_level: 1, category: 내부업무, rationale: "지점 업무 일지" }
+  # ---- holdout2 Lv2 (직원개인) ----
+  개인정보열람청구: { min_level: 2, category: 직원개인, rationale: "개인정보 열람 청구" }
+  연말정산증빙발급: { min_level: 2, category: 직원개인, rationale: "직원 개인 연말정산 증빙" }
 
 # 복원 규칙: level -> label -> mode (none | full). partial(일부 복원)은 추후 논의.
 restore:

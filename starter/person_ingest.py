@@ -182,6 +182,8 @@ def run(docs, args, pseudo_path):
     # 전체 재적재(--reset)는 TRUNCATE 권한이 있는 app_reset 계정(RESET_DSN)으로, 그 외에는 app_ingest 로 접속한다.
     with (db.reset_conn() if args.reset else db.ingest_conn()) as conn, conn.cursor() as cur:
         lock_resolution(cur)
+        # 잠금을 얻은 뒤에 활성 키 번호를 읽는다: 키 교체(같은 잠금)를 기다린 적재도 새 키로 토큰을 만든다
+        pii_pipeline.activate_key(db.active_key_version(cur))
         existing, registry, mapping_before = load_state(cur) if not args.reset else ([], [], {})
         if not args.reset:
             cur.execute('SELECT DISTINCT doc_id FROM rag.chunks WHERE doc_id = ANY(%s)',
