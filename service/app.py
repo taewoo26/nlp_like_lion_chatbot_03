@@ -97,6 +97,10 @@ LOGIN_MESSAGES = {
 LOGIN_STATUS = {auth.INVALID: 401, auth.INACTIVE: 403}
 
 
+_LAST_SEEN = {}                                                # 사용자별 마지막 요청 시각·레벨 (대시보드 '지금 접속 중'용, 서버 메모리)
+_ONLINE_SECONDS = 5 * 60                                        # 이 시간 안에 요청이 있었으면 접속 중으로 본다
+
+
 def _session_user(request: Request):
     """세션의 로그인 사용자를 돌려준다. 로그인하지 않았거나 계정이 비활성이면 세션을 비우고 None.
     _SESSION_CACHE_TTL 이내에는 DB를 다시 읽지 않고 세션에 캐싱된 정보를 쓴다."""
@@ -111,6 +115,7 @@ def _session_user(request: Request):
     cached = request.session.get("_user_cache")
     cached_at = request.session.get("_user_cached_at", 0)
     if cached and (time.time() - cached_at) < _SESSION_CACHE_TTL:
+        _LAST_SEEN[user_id] = (time.time(), cached.get("access_level"))   # 접속 중 표시 (사번은 화면에 내보내지 않음)
         return cached
     user = auth.get_active_user(user_id)
     if user is None:
@@ -118,6 +123,7 @@ def _session_user(request: Request):
         return None
     request.session["_user_cache"] = user
     request.session["_user_cached_at"] = time.time()
+    _LAST_SEEN[user_id] = (time.time(), user.get("access_level"))
     return user
 
 
@@ -210,6 +216,7 @@ def login(body: Login, request: Request):      # 동기 함수: bcrypt 계산과
 
 @app.post("/api/logout")
 def logout(request: Request):
+    _LAST_SEEN.pop(request.session.get("user_id"), None)       # 로그아웃하면 접속 중에서 바로 빠진다
     request.session.clear()
     return {"ok": True}
 
@@ -594,6 +601,9 @@ def admin_stats(user: dict = Depends(admin_required)):
         stats["total_docs"] = cur.fetchone()[0]
         cur.execute("SELECT COUNT(DISTINCT doc_id) FROM rag.chunks WHERE created_at::date = CURRENT_DATE")
         stats["today_docs"] = cur.fetchone()[0]
+        cur.execute("""SELECT COUNT(DISTINCT doc_id) FROM rag.chunks
+                        WHERE (created_at AT TIME ZONE 'Asia/Seoul')::date = (now() AT TIME ZONE 'Asia/Seoul')::date""")
+        stats["today_docs_kst"] = cur.fetchone()[0]                                       # (추가) 한국 날짜 기준 오늘 적재
         cur.execute("SELECT COUNT(*) FROM rag.chunks")
         stats["total_chunks"] = cur.fetchone()[0]
     with db.admin_conn() as conn, conn.cursor() as cur:
@@ -611,6 +621,11 @@ def admin_stats(user: dict = Depends(admin_required)):
     with db.rag_conn() as conn, conn.cursor() as cur:
         cur.execute("SELECT COALESCE(SUM(doc_count), 0) FROM audit.upload_log WHERE status = 'failed'")   # 업로드 실패 작업의 문서 수 (4-2)
         stats["fail_docs"] = int(cur.fetchone()[0])
+        # (추가) 실패했고 그 뒤에도 아직 적재되지 않은 문서 수. 다시 올려 적재된 문서는 뺀다. 실패 기록은 지우지 않는다.
+        cur.execute("""SELECT COUNT(DISTINCT d) FROM audit.upload_log u, unnest(u.doc_ids) AS d
+                        WHERE u.status = 'failed'
+                          AND NOT EXISTS (SELECT 1 FROM rag.chunks c WHERE c.doc_id = d)""")
+        stats["fail_docs_open"] = int(cur.fetchone()[0])
         cur.execute("""
             WITH doc_tokens AS (
                 SELECT doc_id, COUNT(DISTINCT tok) AS total
@@ -619,10 +634,10 @@ def admin_stats(user: dict = Depends(admin_required)):
                 SELECT doc_id, COUNT(*) AS cnt
                 FROM audit.detection_review GROUP BY doc_id
             )
-            SELECT COALESCE(SUM(dt.total - COALESCE(r.cnt, 0)), 0)
+            SELECT COALESCE(SUM(dt.total - COALESCE(r.cnt, 0)), 0), COALESCE(SUM(dt.total), 0)
             FROM doc_tokens dt LEFT JOIN reviewed r ON r.doc_id = dt.doc_id
         """)
-        stats["detection_unreviewed"] = cur.fetchone()[0]
+        stats["detection_unreviewed"], stats["detection_total"] = (int(x) for x in cur.fetchone())   # (추가) 진행률 계산용 전체
         cur.execute("SELECT kind, COUNT(*) FROM audit.feedback GROUP BY kind")
         fb = {row[0]: row[1] for row in cur.fetchall()}
         stats["feedback_good"] = fb.get("good", 0)
@@ -630,10 +645,83 @@ def admin_stats(user: dict = Depends(admin_required)):
     return stats
 
 
+_KST = "Asia/Seoul"                                             # 대시보드 날짜·시각 기준
+from zoneinfo import ZoneInfo as _ZoneInfo
+_KST_TZ = _ZoneInfo(_KST)
+
+
+@app.get("/api/admin/dashboard-activity")
+def admin_dashboard_activity(days: int = Query(14, ge=7, le=60), user: dict = Depends(admin_required)):
+    """대시보드 그래프용: 지금 접속 중, 오늘 사용량, 최근 N일 질의 수·적재 수, 문서 종류별 건수.
+    사번·질의 내용은 내보내지 않고 숫자만 돌려준다."""
+    from starter import db
+    now = time.time()
+    online = [lv for t, lv in _LAST_SEEN.values() if now - t <= _ONLINE_SECONDS]   # 최근 5분 안에 요청한 사용자
+    out = {"online": len(online), "online_by_level": {f"Lv{lv}": online.count(lv) for lv in sorted(set(online), key=str)},
+           "online_window_min": _ONLINE_SECONDS // 60}
+    # DB 는 UTC 로 돌기 때문에 날짜·시각을 모두 한국 시간으로 바꿔서 센다 (CURRENT_DATE 를 쓰면 오전 9시에 날짜가 바뀐다)
+    kst_day = f"(created_at AT TIME ZONE '{_KST}')::date"
+    today = f"(now() AT TIME ZONE '{_KST}')::date"
+    with db.rag_conn() as conn, conn.cursor() as cur:
+        cur.execute(f"""SELECT d::date, COALESCE(c.n, 0)
+                          FROM generate_series({today} - (%s - 1), {today}, interval '1 day') AS d
+                          LEFT JOIN (SELECT {kst_day} AS day, COUNT(*) AS n FROM audit.query_log
+                                      WHERE {kst_day} >= {today} - (%s - 1) GROUP BY 1) c ON c.day = d::date
+                         ORDER BY 1""", (days, days))
+        out["queries_by_day"] = [{"day": str(d), "count": int(n)} for d, n in cur.fetchall()]   # 하루 질의 수 (한국 날짜)
+        cur.execute(f"""SELECT EXTRACT(HOUR FROM created_at AT TIME ZONE '{_KST}')::int, COUNT(*) FROM audit.query_log
+                         WHERE {kst_day} = {today} GROUP BY 1""")
+        by_hour = dict(cur.fetchall())
+        out["queries_today_by_hour"] = [{"hour": h, "count": int(by_hour.get(h, 0))} for h in range(24)]   # 오늘 시간대별 (한국 시각)
+        cur.execute(f"SELECT EXTRACT(HOUR FROM now() AT TIME ZONE '{_KST}')::int")
+        out["now_hour"] = int(cur.fetchone()[0])                                                # 지금 몇 시인지 (한국)
+        cur.execute(f"""SELECT COUNT(*), COUNT(DISTINCT user_id) FROM audit.query_log WHERE {kst_day} = {today}""")
+        out["queries_today"], out["users_today"] = (int(x) for x in cur.fetchone())
+        cur.execute(f"SELECT COUNT(*) FROM audit.restore_log WHERE {kst_day} = {today}")
+        out["restores_today"] = int(cur.fetchone()[0])                                          # 오늘 원문 복원 수
+    with db.admin_conn() as conn, conn.cursor() as cur:
+        cur.execute(f"""SELECT d::date, COALESCE(c.n, 0)
+                          FROM generate_series({today} - (%s - 1), {today}, interval '1 day') AS d
+                          LEFT JOIN (SELECT first_day, COUNT(*) AS n
+                                       FROM (SELECT doc_id, (MIN(created_at) AT TIME ZONE '{_KST}')::date AS first_day
+                                               FROM rag.chunks GROUP BY doc_id) x
+                                      GROUP BY first_day) c ON c.first_day = d::date
+                         ORDER BY 1""", (days,))
+        out["docs_by_day"] = [{"day": str(d), "count": int(n)} for d, n in cur.fetchall()]      # 하루 적재 문서 수
+        cur.execute("""SELECT COALESCE(doc_type, '미지정'), COUNT(DISTINCT doc_id) FROM rag.chunks
+                        GROUP BY 1 ORDER BY 2 DESC, 1""")
+        out["docs_by_type"] = [{"doc_type": t, "count": int(n)} for t, n in cur.fetchall()]    # 문서 종류별
+    return out
+
+
 _LABEL_RE = re.compile(r"<([A-Z_]+)_[0-9A-Za-z]+>")
 _TOKEN_LABEL_NAMES = {
     "PERSON": "PERSON 이름", "PHONE_NUMBER": "PHONE 전화", "EMAIL": "EMAIL 이메일",
     "ACCOUNT": "ACCOUNT 계좌", "ADDRESS": "ADDRESS 주소", "CARD_NUMBER": "CARD 카드",
+}
+
+
+# 목록 정렬: 화면에서 고른 값 → ORDER BY (화이트리스트라 SQL 에 그대로 넣어도 안전)
+# 같은 값끼리는 순서가 매번 달라지지 않게 마지막에 고유한 열을 덧붙인다.
+_NAME = 'lower(t.normalized) COLLATE "C"'                     # 가나다·abc 순 (한글 음절은 코드 순서 = 가나다 순)
+_TOKEN_SORTS = {
+    "recent": "t.created_at DESC NULLS LAST, t.token",       # 최근 적재순 (기본)
+    "old":    "t.created_at ASC NULLS LAST, t.token",        # 오래된 적재순
+    "name":   f"{_NAME}, t.token",                           # 정규화 값 가나다·abc 순
+    "label":  f"t.label, {_NAME}, t.token",                  # 라벨별로 모아서
+}
+_PERSON_SORTS = {
+    "recent": "p.created_at DESC NULLS LAST, p.person_id",
+    "old":    "p.created_at ASC NULLS LAST, p.person_id",
+    "name":   f"{_NAME}, (p.doc_id)[1], p.person_id",        # 이름 가나다 순 (같은 이름은 문서 순)
+    "doc":    f"(p.doc_id)[1], {_NAME}, p.person_id",        # 문서 ID 순
+}
+_REVIEW_SORTS = {
+    "priority": """CASE p.resolution_status WHEN 'pending' THEN 0 WHEN 'unresolved' THEN 1 ELSE 2 END,
+                   p.created_at DESC NULLS LAST, p.person_id""",   # 처리할 것 먼저 (기본)
+    "name":   f"{_NAME}, (p.doc_id)[1], p.person_id",
+    "doc":    f"(p.doc_id)[1], {_NAME}, p.person_id",
+    "recent": "p.created_at DESC NULLS LAST, p.person_id",
 }
 
 
@@ -683,14 +771,16 @@ def admin_docs(
         cur.execute(f"SELECT COUNT(DISTINCT doc_id) FROM rag.chunks {where}", params)
         total = cur.fetchone()[0]
         cur.execute(f"""
-            SELECT doc_id, doc_type, MIN(created_at)::date, COUNT(*)
+            SELECT doc_id, doc_type, MIN(created_at)::date, COUNT(*),
+                   to_char(MIN(created_at) AT TIME ZONE 'Asia/Seoul', 'YYYY-MM-DD HH24:MI')
               FROM rag.chunks {where}
              GROUP BY doc_id, doc_type
-             ORDER BY {sort_col} {sort_dir}
+             ORDER BY {sort_col} {sort_dir}, doc_id {sort_dir}
              LIMIT %(size)s OFFSET %(offset)s
         """, {**params, "size": size, "offset": (page - 1) * size})
         docs = [{"doc_id": r[0], "doc_type": r[1] or "미지정",
-                 "created_at": str(r[2]), "chunk_count": r[3]} for r in cur.fetchall()]
+                 "created_at": str(r[2]), "chunk_count": r[3],
+                 "created_time": r[4]} for r in cur.fetchall()]                  # (추가) 한국 시각 '날짜 시:분' 
         cur.execute("SELECT DISTINCT doc_type FROM rag.chunks WHERE doc_type IS NOT NULL ORDER BY doc_type")
         doc_types = [r[0] for r in cur.fetchall()]
     return {"docs": docs, "total": total, "page": page, "size": size, "doc_types": doc_types}
@@ -758,11 +848,13 @@ def admin_restore_doc_tokens(body: DocRestoreTokens, request: Request, user: dic
 def admin_review_list(
     q: str = Query(""),
     status: str = Query(None),
+    sort: str = Query("priority"),
     page: int = Query(1, ge=1),
     size: int = Query(20, ge=1, le=100),
     user: dict = Depends(admin_required),
 ):
     from starter import db
+    order_by = _REVIEW_SORTS.get(sort, _REVIEW_SORTS["priority"])   # 모르는 값이면 기본 정렬
     conditions, params = [], {}
     if q.strip():
         conditions.append("(t.normalized ILIKE %(q)s OR %(q_raw)s = ANY(p.doc_id))")
@@ -785,11 +877,7 @@ def admin_review_list(
               FROM vault.person_info p
               LEFT JOIN vault.token_map t ON p.token = t.token
               {where}
-             ORDER BY CASE p.resolution_status
-                        WHEN 'pending' THEN 0
-                        WHEN 'unresolved' THEN 1
-                        ELSE 2 END,
-                      p.created_at DESC NULLS LAST
+             ORDER BY {order_by}
              LIMIT %(size)s OFFSET %(offset)s
         """, {**params, "size": size, "offset": (page - 1) * size})
         rows = cur.fetchall()
@@ -888,11 +976,13 @@ def admin_review_update(person_id: str, body: _ReviewStatusBody, user: dict = De
 def admin_token_list(
     q: str = Query(""),
     label: str = Query(""),
+    sort: str = Query("recent"),
     page: int = Query(1, ge=1),
     size: int = Query(20, ge=1, le=100),
     user: dict = Depends(admin_required),
 ):
     from starter import db
+    order_by = _TOKEN_SORTS.get(sort, _TOKEN_SORTS["recent"])
     conditions, params = [], {}
     if q.strip():
         conditions.append("(t.token ILIKE %(q)s OR t.normalized ILIKE %(q)s)")
@@ -908,7 +998,7 @@ def admin_token_list(
             SELECT t.token, t.label, t.normalized, t.originals, t.created_at::date
               FROM vault.token_map t
               {where}
-             ORDER BY t.created_at DESC NULLS LAST
+             ORDER BY {order_by}
              LIMIT %(size)s OFFSET %(offset)s
         """, {**params, "size": size, "offset": (page - 1) * size})
         rows = cur.fetchall()
@@ -925,11 +1015,13 @@ def admin_token_list(
 def admin_person_list(
     q: str = Query(""),
     status: str = Query(""),
+    sort: str = Query("recent"),
     page: int = Query(1, ge=1),
     size: int = Query(20, ge=1, le=100),
     user: dict = Depends(admin_required),
 ):
     from starter import db
+    order_by = _PERSON_SORTS.get(sort, _PERSON_SORTS["recent"])
     conditions, params = [], {}
     if q.strip():
         conditions.append("(p.person_id ILIKE %(q)s OR t.normalized ILIKE %(q)s)")
@@ -954,7 +1046,7 @@ def admin_person_list(
               FROM vault.person_info p
               LEFT JOIN vault.token_map t ON p.token = t.token
               {where}
-             ORDER BY p.created_at DESC NULLS LAST
+             ORDER BY {order_by}
              LIMIT %(size)s OFFSET %(offset)s
         """, {**params, "size": size, "offset": (page - 1) * size})
         rows = cur.fetchall()
@@ -1731,8 +1823,10 @@ def admin_upload_history(
         cur.execute("SELECT COUNT(*) FROM audit.upload_log")
         total = cur.fetchone()[0]
         cur.execute("""
-            SELECT user_id, job_id, doc_ids, doc_count, data_file,
-                   status, created_at, finished_at, error_summary
+            SELECT user_id, job_id, doc_ids, doc_count, data_file, status,
+                   created_at, finished_at, error_summary,
+                   (status = 'failed' AND NOT EXISTS (SELECT 1 FROM unnest(doc_ids) d
+                                                       WHERE NOT EXISTS (SELECT 1 FROM rag.chunks c WHERE c.doc_id = d)))
             FROM audit.upload_log
             ORDER BY created_at DESC
             LIMIT %s OFFSET %s
@@ -1742,9 +1836,15 @@ def admin_upload_history(
             "doc_count": r[3], "data_file": r[4], "status": r[5],
             "created_at": str(r[6]), "finished_at": str(r[7]) if r[7] else None,
             "error_summary": r[8],
+            "recovered": bool(r[9]),                     # (추가) 실패했지만 그 문서들이 나중에 모두 적재됨
+            "created_at_kst": r[6].astimezone(_KST_TZ).strftime("%Y-%m-%d %H:%M:%S") if r[6] else None,   # (추가) 한국 시각
         } for r in cur.fetchall()]
     return {"items": items, "total": total, "page": page, "size": size}
 
+
+# --- 인물 정리 탭 (로컬 실험: HTW-person-review) ---
+from service.person_desk import make_router as _make_person_desk_router   # 이름별 후보·식별자 붙이기 API
+app.include_router(_make_person_desk_router(admin_required))              # 관리자 권한 확인 함수를 넘겨 준다
 
 # ═══ HMAC 키 교체 (설계 문서 'HMAC 키 교체 설계안' 3단계). 작업 관리는 service/key_rotation.py ═══
 from service import key_rotation

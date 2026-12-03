@@ -40,7 +40,7 @@ function showPage(id){
   document.querySelectorAll(".page-section").forEach(s => s.classList.remove("active"));
   const el = document.getElementById("page-" + id);
   if(el) el.classList.add("active");
-  if(id === "dashboard") loadStats();
+  if(id === "dashboard"){ applyNums(); loadStats(); }
   if(id === "docs") loadDocs(1);
   if(id === "tokens") searchTokens(1);
   if(id === "logs") loadQueryLogs(1);
@@ -83,6 +83,7 @@ document.getElementById("logoutCancel").addEventListener("click", closeLogoutMod
 logoutModal.addEventListener("click", e => { if(e.target === logoutModal) closeLogoutModal(); });   // 바깥 클릭으로 닫기
 document.getElementById("logoutConfirm").addEventListener("click", async () => {
   document.getElementById("logoutConfirm").disabled = true;                    // 두 번 눌림 방지
+  try { sessionStorage.removeItem("dojang_chat"); } catch(e){}                   // 챗봇 화면의 이 탭 대화 기록도 같이 지움
   try { await fetch("/api/logout", {method:"POST"}); } catch(e){}
   window.location.href = "/login";
 });
@@ -152,7 +153,7 @@ async function loadDocs(page){
     }
     data.docs.forEach(d => {
       const tr = document.createElement("tr");
-      tr.innerHTML = `<td><b>${esc(d.doc_id)}</b></td><td>${esc(d.doc_type)}</td><td><span class="badge badge-ok">완료</span></td><td>${esc(d.created_at)}</td><td>${d.chunk_count}</td><td><button class="action-link" onclick="loadDocDetail('${esc(d.doc_id)}',this)">상세 보기</button></td>`;
+      tr.innerHTML = `<td><b>${esc(d.doc_id)}</b></td><td>${esc(d.doc_type)}</td><td><span class="badge badge-ok">완료</span></td><td>${esc(d.created_time || d.created_at)}</td><td>${d.chunk_count}</td><td><button class="action-link" onclick="loadDocDetail('${esc(d.doc_id)}',this)">상세 보기</button></td>`;
       tbody.appendChild(tr);
     });
 
@@ -189,13 +190,14 @@ async function loadUploadHistory(page){
     } else {
       data.items.forEach(r => {
         const st = r.status === "done" ? '<span class="badge badge-ok">완료</span>'
+                 : r.status === "failed" && r.recovered ? '<span class="badge badge-wait" title="이 업로드의 문서들은 나중에 다시 올려서 모두 적재됐어요">실패 → 재적재됨</span>'
                  : r.status === "failed" ? '<span class="badge badge-fail">실패</span>'
                  : '<span class="badge badge-wait">처리중</span>';
         const ids = r.doc_ids.length <= 3
           ? r.doc_ids.map(d => esc(d)).join(", ")
           : r.doc_ids.slice(0,2).map(d => esc(d)).join(", ") + ` 외 ${r.doc_ids.length - 2}건`;
         const tr = document.createElement("tr");
-        tr.innerHTML = `<td>${esc(r.created_at)}</td><td>${esc(r.user_id)}</td><td>${r.doc_count}</td><td title="${r.doc_ids.map(d=>esc(d)).join('\n')}">${ids}</td><td>${st}</td><td>${esc(r.data_file)}</td>`;
+        tr.innerHTML = `<td>${esc(r.created_at_kst || r.created_at)}</td><td>${esc(r.user_id)}</td><td>${r.doc_count}</td><td title="${r.doc_ids.map(d=>esc(d)).join('\n')}">${ids}</td><td>${st}</td><td>${esc(r.data_file)}</td>`;
         tbody.appendChild(tr);
       });
     }
@@ -265,6 +267,22 @@ async function loadDocDetail(docId, btn){
 function filterDocs(){ loadDocs(1); }
 
 /* ── 문서 정렬 ── */
+function pickDocSort(v){                                                           // 정렬 선택 상자 → 머리글 화살표도 같이
+  const [col, order] = v.split("|");
+  _docsSort = col; _docsOrder = order;
+  docSortArrows();
+  loadDocs(1);
+}
+function docSortArrows(){
+  document.querySelectorAll("#docsTable .sortable").forEach(h => {
+    const on = h.dataset.sort === _docsSort;
+    h.classList.toggle("asc", on && _docsOrder === "asc"); h.classList.toggle("desc", on && _docsOrder === "desc");
+    h.querySelector(".sort-arrow").textContent = on ? (_docsOrder === "asc" ? "↑" : "↓") : "↕";
+  });
+  const sel = document.getElementById("docSortSel"), v = `${_docsSort}|${_docsOrder}`;
+  sel.value = [...sel.options].some(o => o.value === v) ? v : "";                    // 목록에 없는 조합(청크 수 등)이면 비움
+}
+
 function sortDocs(th){
   const col = th.dataset.sort;
   if(_docsSort === col){
@@ -277,8 +295,7 @@ function sortDocs(th){
     h.classList.remove("asc","desc");
     h.querySelector(".sort-arrow").textContent = "↕";
   });
-  th.classList.add(_docsOrder);
-  th.querySelector(".sort-arrow").textContent = _docsOrder === "asc" ? "↑" : "↓";
+  docSortArrows();                                                                   // 선택 상자도 같이 맞춘다
   loadDocs(1);
 }
 
@@ -387,6 +404,7 @@ async function loadReviews(page){
   const params = new URLSearchParams({page: _reviewPage, size: 20});
   if(q) params.set("q", q);
   if(status) params.set("status", status);
+  params.set("sort", document.getElementById("reviewSort").value);                  // 정렬 방식
   try {
     const res = await fetch("/api/admin/review?" + params);
     if(!res.ok) throw new Error(res.status);
@@ -475,6 +493,7 @@ async function updateReviewStatus(personId, newStatus, btn){
 function resetReviewFilter(){
   document.getElementById("reviewSearchInput").value = "";
   document.getElementById("filterReviewStatus").value = "";
+  document.getElementById("reviewSort").value = "priority";
   loadReviews(1);
 }
 
@@ -829,6 +848,108 @@ function renderJobProgress(job){
 }
 
 /* ── 대시보드 통계 조회 ── */
+/* ── 대시보드: 남은 건수 가리기 ── */
+function numsHidden(){ try { return localStorage.getItem("dash_show_nums") !== "1"; } catch(e){ return true; } }   // 기본은 가림
+function applyNums(){
+  const hide = numsHidden();
+  document.getElementById("page-dashboard").classList.toggle("hide-nums", hide);
+  document.getElementById("numToggle").textContent = hide ? "👁 남은 건수 보기" : "🙈 남은 건수 가리기";
+}
+function toggleNums(){
+  try { localStorage.setItem("dash_show_nums", numsHidden() ? "1" : "0"); } catch(e){}   // 이 브라우저에만 기억
+  applyNums();
+}
+
+/* ── 대시보드: 사용 현황 그래프 (외부 라이브러리 없이 SVG) ── */
+let _actTimer = null;
+async function loadActivity(){
+  clearTimeout(_actTimer);
+  try {
+    const res = await fetch("/api/admin/dashboard-activity?days=14");
+    if(!res.ok) throw new Error(res.status);
+    const a = await res.json();
+    document.getElementById("kpiOnline").innerHTML = `${a.online}<small>명</small>`;
+    const lv = Object.entries(a.online_by_level || {}).map(([k, v]) => `${k} ${v}`).join(" · ");
+    document.getElementById("kpiOnlineSub").textContent = `최근 ${a.online_window_min}분 안에 활동` + (lv ? ` · ${lv}` : "");
+    document.getElementById("kpiQueries").innerHTML = `${a.queries_today.toLocaleString()}<small>건</small>`;
+    document.getElementById("kpiUsers").innerHTML = `${a.users_today.toLocaleString()}<small>명</small>`;
+    document.getElementById("kpiRestores").innerHTML = `${a.restores_today.toLocaleString()}<small>건</small>`;
+    const md = d => d.slice(5).replace("-", "/");                                     // '12/01'
+    barChart("chartQueries", a.queries_by_day.map(x => ({label: md(x.day), value: x.count, tip: `${x.day} · 질의 ${x.count}건`})), {labelEvery: 2, lastStrong: true});
+    const nowH = a.now_hour ?? new Date().getHours();                               // 서버가 알려 준 한국 시각
+    barChart("chartHours", a.queries_today_by_hour.map(x => ({label: String(x.hour), value: x.count, tip: `${x.hour}시 · 질의 ${x.count}건`,
+                                                                dim: x.hour > nowH, strong: x.hour === nowH})), {labelEvery: 3});   // 지금 시각 막대는 숫자 표시
+    barChart("chartDocsDay", a.docs_by_day.map(x => ({label: md(x.day), value: x.count, tip: `${x.day} · 문서 ${x.count}건`})), {labelEvery: 2, lastStrong: true});
+    hbarChart("chartDocsType", a.docs_by_type.map(x => ({label: x.doc_type, value: x.count, tip: `${x.doc_type} · 문서 ${x.count}건`})));
+    const t = new Date();
+    document.getElementById("actUpdated").textContent = `${String(t.getHours()).padStart(2,"0")}:${String(t.getMinutes()).padStart(2,"0")} 기준 · 1분마다 새로 고침`;
+  } catch(e){
+    console.warn("사용 현황 조회 실패:", e);
+    document.getElementById("actUpdated").textContent = "불러오지 못했어요";
+  }
+  if(document.getElementById("page-dashboard").classList.contains("active"))           // 대시보드를 보고 있을 때만 1분마다
+    _actTimer = setTimeout(loadActivity, 60000);
+}
+
+function niceMax(v){                                                              // 축 최댓값을 보기 좋은 수로 (1·2·5 단위)
+  if(v <= 4) return 4;
+  const p = Math.pow(10, Math.floor(Math.log10(v))), n = v / p;
+  return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * p;
+}
+function chartTip(e, text){
+  const tip = document.getElementById("chartTip");
+  if(!text){ tip.style.display = "none"; return; }
+  tip.textContent = text; tip.style.display = "block";
+  tip.style.left = (e.clientX + 12) + "px"; tip.style.top = (e.clientY - 34) + "px";
+}
+
+function barChart(id, data, opt = {}){                                            // 세로 막대 (한 계열, 아래가 기준선)
+  const el = document.getElementById(id);
+  if(!data.length || data.every(d => !d.value)){ el.innerHTML = '<div class="chart-empty">아직 기록이 없어요</div>'; return; }
+  const W = 520, H = 170, L = 30, R = 6, T = 10, B = 22;                          // 그림 크기와 여백
+  const max = niceMax(Math.max(...data.map(d => d.value)));
+  const step = (W - L - R) / data.length, bw = Math.max(4, Math.min(28, step - 4)); // 막대 사이 간격 4px 이상
+  const y = v => T + (H - T - B) * (1 - v / max);
+  let g = "";
+  for(let i = 0; i <= 2; i++){                                                    // 가로 눈금 3줄 (0, 절반, 최대)
+    const v = max * i / 2, yy = y(v);
+    g += `<line class="gl" x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}"/><text class="ax" x="${L - 6}" y="${yy + 3.5}" text-anchor="end">${Math.round(v).toLocaleString()}</text>`;
+  }
+  data.forEach((d, i) => {
+    const x = L + step * i + (step - bw) / 2, base = y(0);
+    let top = y(d.value), h = base - top;
+    if(d.value > 0 && h < 3){ top = base - 3; h = 3; }                             // 1건이어도 보이게 최소 3px
+    const r = Math.min(4, h);                                                     // 위쪽만 둥글게 (기준선 쪽은 각지게)
+    const path = h > 0 ? `M${x},${base}V${top + r}Q${x},${top} ${x + r},${top}H${x + bw - r}Q${x + bw},${top} ${x + bw},${top + r}V${base}Z` : "";
+    const cls = d.dim ? "bar dim" : "bar";
+    const strong = ((opt.lastStrong && i === data.length - 1) || d.strong) && d.value ? `<text class="lbl" x="${x + bw / 2}" y="${top - 4}" text-anchor="middle">${d.value}</text>` : "";
+    g += `<g class="b" onmousemove="chartTip(event,'${esc(d.tip)}')" onmouseleave="chartTip(event,null)">
+            <rect class="hit" x="${L + step * i}" y="${T}" width="${step}" height="${H - T - B}"/>${path ? `<path class="${cls}" d="${path}"/>` : ""}${strong}</g>`;
+    if(i % (opt.labelEvery || 1) === 0 || i === data.length - 1)
+      g += `<text class="ax" x="${x + bw / 2}" y="${H - 6}" text-anchor="middle">${esc(d.label)}</text>`;
+  });
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(el.previousElementSibling?.textContent || "")}">${g}</svg>`;
+}
+
+function hbarChart(id, data){                                                     // 가로 막대 (종류별 비교, 값은 막대 끝에)
+  const el = document.getElementById(id);
+  if(!data.length){ el.innerHTML = '<div class="chart-empty">아직 기록이 없어요</div>'; return; }
+  const top = data.slice(0, 8);                                                   // 8개까지 보이고 나머지는 '기타'
+  if(data.length > 8) top.push({label: "기타", value: data.slice(8).reduce((s, d) => s + d.value, 0), tip: `기타 ${data.length - 8}종`});
+  const W = 520, rowH = 19, L = 92, R = 40, H = top.length * rowH + 4;
+  const max = Math.max(...top.map(d => d.value));
+  let g = "";
+  top.forEach((d, i) => {
+    const yy = 2 + i * rowH, w = Math.max(2, (W - L - R) * d.value / max), bh = rowH - 6, r = Math.min(4, w);
+    const path = `M${L},${yy}H${L + w - r}Q${L + w},${yy} ${L + w},${yy + r}V${yy + bh - r}Q${L + w},${yy + bh} ${L + w - r},${yy + bh}H${L}Z`;
+    g += `<g class="b" onmousemove="chartTip(event,'${esc(d.tip || d.label)}')" onmouseleave="chartTip(event,null)">
+            <rect class="hit" x="0" y="${yy - 2}" width="${W}" height="${rowH}"/>
+            <text class="ax" x="${L - 8}" y="${yy + bh - 3}" text-anchor="end">${esc(d.label.length > 9 ? d.label.slice(0, 8) + "…" : d.label)}</text>
+            <path class="bar" d="${path}"/><text class="lbl" x="${L + w + 6}" y="${yy + bh - 3}">${d.value.toLocaleString()}</text></g>`;
+  });
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="문서 종류별 적재">${g}</svg>`;
+}
+
 async function loadStats(){
   try {
     const res = await fetch("/api/admin/stats");
@@ -836,16 +957,28 @@ async function loadStats(){
     const s = await res.json();
 
     document.getElementById("totalDocs").innerHTML = `${s.total_docs.toLocaleString()}<small>건</small>`;
-    document.getElementById("todayDocs").innerHTML = `${s.today_docs.toLocaleString()}<small>건</small>`;
-    document.getElementById("failDocs").innerHTML = `${s.fail_docs.toLocaleString()}<small>건</small>`;
+    document.getElementById("todayDocs").innerHTML = `${(s.today_docs_kst ?? s.today_docs).toLocaleString()}<small>건</small>`;   // 한국 날짜 기준
+    const failOpen = s.fail_docs_open ?? s.fail_docs;                                  // 아직 적재 안 된 실패 문서만
+    document.getElementById("failDocs").innerHTML = `${failOpen.toLocaleString()}<small>건</small>`;
+    const failLink = document.querySelector("#failDocs + .link");
+    if(failLink) failLink.textContent = failOpen ? "실패 사유 확인 →"
+      : (s.fail_docs ? `실패 기록 ${s.fail_docs}건은 모두 다시 적재됨 →` : "실패 없음 →");
 
-    const reviewTotal = s.review_pending + s.review_unresolved;
-    document.getElementById("reviewCount").innerHTML = `${reviewTotal.toLocaleString()}<small>건</small>`;
-    document.getElementById("reviewSub").textContent =
-      `미결 ${s.review_pending} · 미해결 ${s.review_unresolved} · 해결 ${s.review_resolved}`;
-    const drCount = s.detection_unreviewed || 0;
-    document.getElementById("detectionReviewCount").innerHTML = `${drCount.toLocaleString()}<small>건</small>`;
-    document.getElementById("detectionReviewSub").textContent = drCount > 0 ? "미검수 토큰이 있어요" : "모든 토큰 검수 완료";
+    const reviewTotal = s.review_pending + s.review_unresolved;                        // 남은 인물 검수
+    const reviewAll = reviewTotal + s.review_resolved;
+    const rPct = reviewAll ? Math.floor(s.review_resolved / reviewAll * 100) : 100;     // 처리한 비율 (내림: 100%는 다 끝났을 때만)
+    document.getElementById("reviewCount").innerHTML = `${rPct}<small>% 처리</small>`;
+    document.getElementById("reviewBar").style.width = rPct + "%";
+    document.getElementById("reviewSub").innerHTML = reviewTotal
+      ? `남은 검수 <b class="mask-num">${reviewTotal.toLocaleString()}</b>건 · 해결 <span class="mask-num">${s.review_resolved.toLocaleString()}</span>건`
+      : "모든 인물 검수 완료";
+    const drCount = s.detection_unreviewed || 0, drAll = s.detection_total || 0;       // 탐지 검수
+    const dPct = drAll ? Math.floor((drAll - drCount) / drAll * 100) : 100;
+    document.getElementById("detectionReviewCount").innerHTML = `${dPct}<small>% 처리</small>`;
+    document.getElementById("detectionBar").style.width = dPct + "%";
+    document.getElementById("detectionReviewSub").innerHTML = drCount > 0
+      ? `남은 토큰 <b class="mask-num">${drCount.toLocaleString()}</b>개` : "모든 토큰 검수 완료";
+    loadActivity();                                                                    // 아래 사용 현황 그래프
     document.getElementById("feedbackGoodCount").innerHTML = `${(s.feedback_good || 0).toLocaleString()}<small>건</small>`;
     document.getElementById("feedbackBadCount").innerHTML = `${(s.feedback_bad || 0).toLocaleString()}<small>건</small>`;
     document.getElementById("feedbackGoodSub").textContent = "도움 됨";
@@ -854,10 +987,10 @@ async function loadStats(){
     document.getElementById("totalDocs").innerHTML = `?<small>건</small>`;
     document.getElementById("todayDocs").innerHTML = `?<small>건</small>`;
     document.getElementById("failDocs").innerHTML = `?<small>건</small>`;
-    document.getElementById("reviewCount").innerHTML = `?<small>건</small>`;
+    document.getElementById("reviewCount").innerHTML = `?<small>%</small>`;
     document.getElementById("reviewSub").textContent = "서버 연결 실패";
     showAdminToast("대시보드 통계 조회에 실패했어요.", "fail", () => loadStats());
-    document.getElementById("detectionReviewCount").innerHTML = `?<small>건</small>`;
+    document.getElementById("detectionReviewCount").innerHTML = `?<small>%</small>`;
     document.getElementById("detectionReviewSub").textContent = "서버 연결 실패";
   }
 }
@@ -1000,14 +1133,650 @@ function switchTokenTab(tab, btn){
   document.querySelectorAll("#page-tokens .log-tab").forEach(b => b.classList.remove("active"));
   if(btn) btn.classList.add("active");
   else document.querySelectorAll("#page-tokens .log-tab").forEach(b => {
-    if(b.textContent.includes(tab === "search" ? "토큰" : tab === "person" ? "인물 사전" : "인물 검수")) b.classList.add("active");
+    if(b.textContent.includes(tab === "search" ? "토큰" : tab === "person" ? "인물 사전" : tab === "desk" ? "인물 정리"
+                              : tab === "history" ? "정리 기록" : "인물 검수")) b.classList.add("active");
   });
-  ["search","person","review"].forEach(t => {
+  ["search","person","review","desk","history"].forEach(t => {
     document.getElementById("tokenTab-" + t).style.display = t === tab ? "" : "none";
   });
   if(tab === "search") searchTokens(1);
   if(tab === "person") searchPersons(1);
   if(tab === "review") loadReviews(1);
+  if(tab === "desk") openDesk();
+  if(tab === "history") openHistory();
+}
+
+
+/* ══ 인물 정리 (로컬 실험) ══
+   들어올 때 2차 인증(비밀번호 + 복원 사유)을 받는다. 원문은 문서마다 /api/admin/restore-doc-tokens 로 복원하고
+   그때 사유와 함께 감사 로그에 남는다. API(/api/admin/person-desk/*)는 토큰만 돌려준다. */
+const DESK_COLORS = ["#2f5d62","#b97a4a","#7b5ea7","#3f8f6b","#c0733a","#5b7fa6","#a65b7f","#6b8e23"];
+const DESK_LABEL = {PHONE_NUMBER:"전화", RESIDENT_REGISTRATION_NUMBER:"주민번호", ACCOUNT_NUMBER:"계좌",
+  CARD_NUMBER:"카드", EMAIL:"이메일", ADDRESS:"주소", DRIVER_LICENSE:"면허", PASSPORT_NUMBER:"여권", PERSON:"이름"};
+const DESK_SLOTS = ["RESIDENT_REGISTRATION_NUMBER","PHONE_NUMBER","EMAIL","ADDRESS","ACCOUNT_NUMBER","CARD_NUMBER"];   // 후보 카드에 늘 보여 줄 칸 (빈칸이면 '없음')
+const DESK_ROLE = {customer:"고객", employee:"직원", unknown:"미확인", manager:"관리자", agent:"상담원"};
+let _deskNames = [], _deskCur = null, _deskData = null, _deskRaw = {}, _deskPick = null, _deskJust = null;
+const _deskOpen = new Set();                                                      // 직접 펼친 문서
+const _deskSel = new Set();
+let _deskBulkUndo = false;
+let _deskShowDone = false, _deskShowDocs = false;
+let _deskDocIdx = 0, _deskDocId = null, _deskShowOther = false;                 // 문서 보기: 지금 문서, 다른 사람 식별자 펼침
+const _deskBoxOpen = new Set();                                                   // '주인 바꾸기'를 연 상자                                // 확정 후보 카드·정리 끝난 문서 펼침 여부                                                        // 방금 일괄 확정을 했는지                                                       // 한 번에 확정하려고 고른 이름 토큰
+let _deskConfirmKey = null;                                                       // 별개 확정 메모칸을 연 후보   // _deskJust: 방금 붙인 칩
+
+function deskLabel(t){ const m = /^<([A-Z_]+)_[0-9a-f]+>$/.exec(t||""); return m ? m[1] : ""; }
+function deskColor(letter){ const i = letter.charCodeAt(0) - 65; return DESK_COLORS[(i >= 0 ? i : 0) % DESK_COLORS.length]; }
+function deskCand(key, short){                                                  // 후보 이름표: '권도하 · 직원(여신심사팀) · IT0064'
+  const c = _deskData.cards.find(x => x.key === key); if(!c) return "?";
+  const role = c.roles.map(r => DESK_ROLE[r]||r).join("·") + (c.depts.length ? `(${c.depts.join(", ")})` : "");
+  const phone = c.identifiers.find(i => i.label === "PHONE_NUMBER");
+  const tail = phone && _deskRaw[phone.token] ? " · " + String(_deskRaw[phone.token]).replace(/\D/g, "").slice(-4) : "";
+  const docs = c.docs.length > 2 ? `${c.docs[0]} 외 ${c.docs.length - 1}건` : c.docs.join(", ");
+  return short ? `${_deskData.name} ${role}${tail}` : `${_deskData.name} · ${role}${tail} · ${docs}`;
+}
+function deskDot(key){                                                          // 색 동그라미 + 이름표
+  const c = _deskData.cards.find(x => x.key === key);
+  return `<span class="desk-letter" style="background:${deskColor(c.letter)}">${c.letter}</span> ${esc(deskCand(key, true))}`;
+}
+function deskState(c){                                                         // 판정 코드 대신 쉬운 말 (코드는 마우스를 올리면)
+  if(c.manual) return {confirm:"관리자가 별개 인물로 확정", merge:"관리자가 합침", attach:"관리자가 식별자로 이음",
+                       confirm_bulk:"관리자가 한 번에 확정"}[c.manual] || "관리자 결정";
+  if(c.reg_id) return "규칙으로 자동 연결됨";
+  return "아직 아무와도 연결 안 됨";
+}
+function deskPerson(p){                                                         // 같은 문서의 다른 사람: '예서윤② 고객 · 1408'
+  const raw = p.phone && _deskRaw[p.phone] ? String(_deskRaw[p.phone]).replace(/\D/g, "").slice(-4) : "";
+  return `${p.name}${p.dup ? "①②③④⑤⑥⑦⑧⑨"[p.nth-1] || p.nth : ""} ${DESK_ROLE[p.role]||p.role}${raw ? " · " + raw : ""}`;
+}
+function deskVal(t){ return _deskRaw[t] ? esc(_deskRaw[t]) : `<span class="missing">${esc(DESK_LABEL[deskLabel(t)]||deskLabel(t))} (가림)</span>`; }
+
+function openDesk(){
+  if(_restoreMode){ loadDeskNames(); return; }                                   // 이미 복원 모드면 바로
+  document.getElementById("deskNames").innerHTML = "";
+  document.getElementById("deskRight").innerHTML =
+    '<div class="desk-empty">이 화면은 2차 인증 후에 열려요. <button class="btn-primary" onclick="openDesk()">비밀번호 입력</button></div>';
+  openSecurityModal(
+    "인물 정리 화면은 후보를 구분하려고 식별자 원문을 보여 줍니다. 비밀번호와 사유를 입력하면 열리고, 문서마다 복원한 내역이 사유와 함께 감사 로그에 남습니다.",
+    () => {
+      setRestoreModeUI(true);
+      document.getElementById("deskRight").innerHTML =                           // 인증 안내를 지우고 기본 안내로
+        '<div class="desk-empty">왼쪽에서 이름을 고르세요. 후보별 식별자와 관련 문서가 여기에 모여요.</div>';
+      loadDeskNames();
+    },
+    null,                                                                         // 취소하면 아래 안내만 남긴다
+    {restore: true}
+  );
+}
+
+async function loadDeskNames(){
+  const view = document.getElementById("deskView").value;                         // 보기 방식
+  document.getElementById("deskNames").innerHTML = '<div style="color:var(--ink2);padding:12px">불러오는 중…</div>';
+  const res = await fetch("/api/admin/person-desk/names?view=" + view);
+  if(!res.ok){ document.getElementById("deskNames").textContent = "목록을 불러오지 못했어요."; return; }
+  _deskNames = (await res.json()).items || [];
+  _deskSel.clear();                                                               // 목록이 바뀌면 고른 것 초기화
+  renderDeskNames();
+}
+
+/* ══ 정리 기록: 인물 정리에서 내린 결정 보기·취소 ══ */
+let _hist = [];
+const HIST_ACTION = {confirm:"별개 인물로 확정", confirm_bulk:"한 번에 확정", merge:"후보 합치기", attach:"식별자 붙이기"};
+
+function openHistory(){
+  if(_restoreMode){ loadHistory(); return; }                                      // 인물 정리와 같은 2차 인증
+  document.getElementById("histBody").innerHTML =
+    '<tr><td colspan="6" style="text-align:center;color:var(--ink2);padding:30px">2차 인증 후에 보여요.</td></tr>';
+  openSecurityModal(
+    "정리 기록은 인물 정리에서 내린 결정(이름 포함)을 보여 주고 취소할 수 있습니다. 비밀번호와 사유를 입력하면 열리고 감사 로그에 남습니다.",
+    () => { setRestoreModeUI(true); loadHistory(); }, null, {restore: true});
+}
+
+async function loadHistory(){
+  document.getElementById("histBody").innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--ink2);padding:30px">불러오는 중…</td></tr>';
+  const res = await fetch("/api/admin/person-desk/history");
+  const data = await res.json().catch(() => ({}));
+  if(!res.ok){ document.getElementById("histBody").innerHTML = `<tr><td colspan="6">${esc(deskErr(data, "불러오지 못했어요."))}</td></tr>`; return; }
+  const groups = [], batches = {};                                                // 일괄 확정은 한 줄로 묶는다
+  for(const g of data.items){
+    if(g.batch){
+      if(!batches[g.batch]){ batches[g.batch] = {...g, id: null, parts: [], names: [], rows: 0, docs: []}; groups.push(batches[g.batch]); }
+      const b = batches[g.batch];
+      b.parts.push(g); b.names.push(...g.names.map(n => ({...n, id: g.id}))); b.rows += g.rows; b.docs.push(...g.docs);
+      b.can_restore = b.can_restore && g.can_restore;
+    } else groups.push(g);
+  }
+  _hist = groups;
+  renderHistory();
+}
+
+function histTime(at){                                                            // '12-01 21:05'
+  if(!at) return "-";
+  const d = new Date(at), z = n => String(n).padStart(2, "0");
+  return `${z(d.getMonth()+1)}-${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}`;
+}
+
+function histWhat(g){                                                             // 내용 칸
+  const docs = [...new Set(g.docs)];
+  if(g.action === "confirm_bulk") return `${g.names.length}명을 각각 확정 인물로`;
+  if(g.action === "merge") return `후보 행 ${g.rows}개를 한 사람으로 · 문서 ${docs.length}건`;
+  if(g.action === "attach") return `${esc(DESK_LABEL[g.label]||g.label||"식별자")}를 ${esc(g.origin_doc||"")}에서 붙임 · 행 ${g.rows}개`;
+  return `같은 이름의 다른 후보와 다른 사람 · 문서 ${docs.length}건`;
+}
+
+function renderHistory(){
+  const f = document.getElementById("histFilter").value.trim();
+  const a = document.getElementById("histAction").value;
+  const list = _hist.filter(g => (!a || g.action === a) && (!f || g.names.some(n => n.name.includes(f))));
+  document.getElementById("histCount").innerHTML = `지금 적용 중인 결정 <b>${list.length}</b>건 (최신순) · 취소하면 그 결정 바로 전 상태로 돌아가요`;
+  document.getElementById("histBody").innerHTML = list.length ? list.map((g, i) => {
+    const key = g.batch ? `b:${g.batch}` : `d:${g.id}`;
+    const names = g.action === "confirm_bulk"
+      ? g.names.slice(0, 12).map(n => `<span class="pp-h" onclick="histOpen('${esc(n.token)}')" title="인물 정리에서 열기">${esc(n.name)}
+          <button class="pp-x" title="이 이름만 취소" onclick="event.stopPropagation();histCancel('d:${esc(n.id)}',this)">✕</button></span>`).join("")
+        + (g.names.length > 12 ? ` <span style="color:var(--ink2)">외 ${g.names.length-12}명</span>` : "")
+      : g.names.map(n => `<span class="pp-h" onclick="histOpen('${esc(n.token)}')" title="인물 정리에서 열기">${esc(n.name)}</span>`).join("");
+    return `<tr>
+      <td style="white-space:nowrap;color:var(--ink2)">${histTime(g.at)}</td>
+      <td style="white-space:nowrap"><b>${esc(HIST_ACTION[g.action]||g.action||"-")}</b>${g.can_restore ? "" : '<div style="font-size:11.5px;color:#8a5a00">예전 결정 · 취소하면 미정으로</div>'}</td>
+      <td>${names}</td>
+      <td style="color:var(--ink2)">${histWhat(g)}</td>
+      <td style="color:var(--ink2)">${esc(g.note || "")}</td>
+      <td style="text-align:right;white-space:nowrap">
+        ${g.names.length === 1 ? `<button class="btn-reset" style="padding:4px 10px" onclick="histOpen('${esc(g.names[0].token)}')">열기</button>` : ""}
+        <button class="btn-reset" style="padding:4px 10px" onclick="histCancel('${esc(key)}',this)">${g.batch ? "묶음 전체 취소" : "결정 취소"}</button></td></tr>`;
+  }).join("") : '<tr><td colspan="6" style="text-align:center;color:var(--ink2);padding:30px">아직 내린 결정이 없어요.</td></tr>';
+}
+
+async function histCancel(key, btn){
+  if(btn.dataset.sure !== "1"){                                                    // 한 번 더 눌러야 실행 (실수 방지)
+    btn.dataset.sure = "1"; btn.dataset.old = btn.textContent; btn.textContent = "한 번 더 누르면 취소";
+    btn.style.borderColor = "#e3a29b"; btn.style.color = "#b03a2e";
+    setTimeout(() => { if(btn.isConnected && btn.dataset.sure === "1"){                // 4초 안에 다시 안 누르면 원래대로
+      btn.dataset.sure = ""; btn.textContent = btn.dataset.old; btn.style.borderColor = ""; btn.style.color = ""; } }, 4000);
+    return;
+  }
+  const body = key.startsWith("b:") ? {batch: key.slice(2)} : {decision_id: key.slice(2)};
+  const res = await fetch("/api/admin/person-desk/history/cancel", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  const data = await res.json().catch(() => ({}));
+  if(!res.ok){ showAdminToast(deskErr(data, "취소하지 못했어요.")); return; }
+  showAdminToast(data.exact ? `취소했어요. 행 ${data.restored}개가 결정 전 상태로 돌아갔어요.`
+                            : `취소했어요. 행 ${data.restored}개를 '미정'으로 풀었어요. 인물 정리에서 다시 정하면 돼요.`);
+  _deskBulkUndo = false;
+  loadHistory();
+}
+
+async function histOpen(token){                                                   // 인물 정리 탭에서 그 이름 열기
+  document.getElementById("deskView").value = "all";                              // 정리 끝난 이름도 보이게
+  document.getElementById("deskFilter").value = "";
+  switchTokenTab("desk");
+  await loadDeskNames();
+  openDeskName(token);
+}
+
+function deskBulkOn(){ return document.getElementById("deskView").value !== "ambiguous"; }   // 헷갈리는 이름 보기에선 일괄 확정 없음
+function deskVisible(){
+  const f = document.getElementById("deskFilter").value.trim();
+  return _deskNames.filter(n => !f || n.name.includes(f));
+}
+
+function renderDeskNames(){
+  const list = deskVisible();                                                     // 이름 찾기로 걸러진 목록
+  const bulk = deskBulkOn();
+  document.getElementById("deskCount").innerHTML = `이름 <b>${list.length}</b>개 (가나다순)`;
+  document.getElementById("deskNames").innerHTML = list.map(n => {
+    const box = bulk && n.bulk_ok                                                 // 후보 1명·비슷한 이름 없음일 때만 체크박스
+      ? `<input type="checkbox" ${_deskSel.has(n.token)?"checked":""} onclick="event.stopPropagation();deskSelOne('${esc(n.token)}',this.checked)">` : "";
+    const sim = n.similar && n.similar.length
+      ? `<span class="desk-sim" title="같은 사람일 수 있어 직접 확인해야 해요">≈ ${esc(n.similar.join(", "))}</span>` : "";
+    return `<div class="desk-name${_deskCur===n.token?' on':''}" onclick="openDeskName('${esc(n.token)}')">
+       <span class="desk-nm">${box}<span>${esc(n.name)}</span>${sim}</span>
+       <small>${n.open_rows ? `후보 ${n.candidates} · 남은 ${n.open_rows}` : `후보 ${n.candidates} · ✓ 정리됨`}</small></div>`;
+  }).join("");
+  renderDeskBulk();
+}
+
+function renderDeskBulk(){                                                        // 전체 선택 줄 + 확정 바
+  const el = document.getElementById("deskBulk");
+  const undo = _deskBulkUndo ? `<button class="btn-reset" style="width:100%;margin:4px 0 6px" onclick="deskUndo()">↶ 방금 일괄 확정 되돌리기</button>` : "";
+  if(!deskBulkOn()){ el.innerHTML = undo; return; }
+  const can = deskVisible().filter(n => n.bulk_ok);                               // 지금 보이는 것 중 고를 수 있는 이름
+  if(!can.length){ el.innerHTML = undo; return; }
+  const all = can.every(n => _deskSel.has(n.token));
+  el.innerHTML = undo + `<div class="desk-bulk"><label><input type="checkbox" ${all?"checked":""} onchange="deskSelAll(this.checked)">
+      후보 1명인 이름 전체 선택 (${can.length})</label></div>` +
+    (_deskSel.size ? `<div class="desk-bulkbar"><b>${_deskSel.size}명</b>을 각각 확정 인물로 넣습니다.
+      <input type="text" id="deskBulkNote" placeholder="메모 (선택, 감사 기록에 남아요)">
+      <button class="btn-primary" onclick="deskConfirmBulk()">선택한 ${_deskSel.size}명 확정</button></div>` : "");
+}
+
+function deskSelOne(token, on){ on ? _deskSel.add(token) : _deskSel.delete(token); renderDeskBulk(); }
+function deskSelAll(on){
+  for(const n of deskVisible().filter(n => n.bulk_ok)) on ? _deskSel.add(n.token) : _deskSel.delete(n.token);
+  renderDeskNames();
+}
+
+async function deskConfirmBulk(){
+  const tokens = [..._deskSel];
+  if(!tokens.length) return;
+  const note = (document.getElementById("deskBulkNote")?.value || "").trim();
+  const body = {name_tokens: tokens}; if(note) body.note = note;
+  const res = await fetch("/api/admin/person-desk/confirm-bulk", {method: "POST", headers: {"Content-Type": "application/json"},
+                                                                 body: JSON.stringify(body)});
+  const data = await res.json().catch(() => ({}));
+  if(!res.ok){ showAdminToast("확정하지 못했어요: " + deskErr(data, "서버 오류")); return; }
+  let msg = `${data.done}명을 확정했어요.`;
+  if(data.skipped && data.skipped.length)
+    msg += ` 건너뜀 ${data.skipped.length}명 (${data.skipped.slice(0,3).map(x => `${x.name}: ${x.why}`).join(", ")}${data.skipped.length>3?" …":""})`;
+  showAdminToast(msg);
+  await loadDeskNames();
+  _deskBulkUndo = data.done > 0;                                                  // 왼쪽에 '방금 일괄 확정 되돌리기' 버튼
+  renderDeskBulk();
+  if(_deskCur && _deskData) await openDeskName(_deskCur);                          // 열려 있던 이름도 새로 고침
+}
+
+async function openDeskName(token){
+  if(token !== _deskCur){ _deskShowDone = false; _deskShowDocs = false;           // 다른 이름이면 접힌 상태로 시작
+    _deskDocId = null; _deskDocIdx = -1; _deskShowOther = false; _deskBoxOpen.clear(); }   // 문서 보기는 판단 남은 첫 문서부터
+  _deskCur = token; _deskPick = null; _deskJust = null; _deskConfirmKey = null; _deskOpen.clear(); renderDeskNames();        // 다른 이름을 열면 표시 초기화
+  const right = document.getElementById("deskRight");
+  right.innerHTML = '<div class="desk-empty">불러오는 중…</div>';
+  const res = await fetch("/api/admin/person-desk/name?token=" + encodeURIComponent(token));
+  if(!res.ok){ right.innerHTML = '<div class="desk-empty">불러오지 못했어요.</div>'; return; }
+  _deskData = await res.json();
+  _deskRaw = {};
+  renderDesk();
+  await deskRestoreAll();                                                         // 문서마다 원문 복원 (감사 로그)
+  renderDesk();
+}
+
+async function deskRestoreAll(){
+  for(const d of _deskData.docs){
+    const toks = new Set([...d.person_tokens, ...d.identifiers.map(i => i.token)]);
+    const need = [...toks].filter(t => !_deskRaw[t]);
+    if(!need.length) continue;
+    try{
+      const res = await fetch("/api/admin/restore-doc-tokens", {method:"POST", headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({doc_id: d.doc_id, tokens: need})});
+      if(res.status === 403 || res.status === 400){ setRestoreModeUI(false); showAdminToast("복원 모드가 끝났어요. 탭을 다시 열어 주세요."); return; }
+      if(res.ok) Object.assign(_deskRaw, (await res.json()).map || {});
+    }catch(e){ console.warn(e); }
+  }
+}
+
+function deskText(d){                                                             // 가명 본문 → 원문(복원된 것만) + 강조
+  const me = _deskData.token;
+  const ids = new Set(d.identifiers.map(i => i.token));
+  return esc(d.text).replace(/&lt;([A-Z_]+_[0-9a-f]+)&gt;/g, (m, inner) => {
+    const t = `<${inner}>`;
+    const v = _deskRaw[t] ? esc(_deskRaw[t]) : `<span class="tk">${esc(t)}</span>`;
+    if(t === me) return `<span class="me">${v}</span>`;
+    if(ids.has(t)) return `<span class="id" data-tok="${esc(t)}">${v}</span>`;
+    return v;
+  });
+}
+
+function deskDocInfo(d){                                                         // 문서 한 건: 이 이름과 이어진 식별자 / 다른 사람 식별자 / 판단 남은 것
+  const me = _deskData.token, mine = [], other = [], pending = [];
+  const lone = d.people.length === 0;                                             // 문서에 이 이름 말고 다른 사람이 없음
+  for(const i of d.identifiers){
+    if(i.clue === false) continue;                                                // 주소 등 참고용은 상자로 만들지 않음
+    const line = (d.text.split("\n").find(l => l.includes(i.token)) || "");
+    const names = line.match(/<PERSON_[0-9a-f]+>/g) || [];
+    const related = names.includes(me) || i.owner_letters.length > 0 || (lone && !names.length);
+    (related ? mine : other).push(i);
+    if(related && !deskSettled(d, i)) pending.push(i);
+  }
+  return {mine, other, pending};
+}
+
+function deskLinesMark(d){                                                       // 본문을 줄 단위로: 이 이름이 나온 줄은 노랗게
+  const me = _deskData.token;
+  const raw = d.text.split("\n");
+  return deskText(d).split("\n").map((html, k) =>
+    `<div class="dv-line${(raw[k] || "").includes(me) ? " me" : ""}">${html || "&nbsp;"}</div>`).join("");
+}
+
+function deskBox(d, i, mine){                                                    // 오른쪽 판단 상자 하나
+  const D = _deskData;
+  const done = deskSettled(d, i);
+  const flat = x => String(x).replace(/\s+/g, "");
+  const lineNames = deskLineNames(d, i.token).map(flat);
+  const inDoc = new Set(d.rows.map(r => r.letter));                               // 이 문서에 나온 후보
+  const cands = [...D.cards].sort((a, b) => (inDoc.has(b.letter) - inDoc.has(a.letter)));
+  const btns = cands.map(c => `<button class="dv-pick${i.owner_letters.includes(c.letter) ? " cur" : ""}${inDoc.has(c.letter) ? " here" : ""}"
+        onclick="deskPickTo('${esc(d.doc_id)}','${esc(i.token)}','${esc(D.token)}|${esc(c.key)}',this.dataset.l)" data-l="${esc(c.letter + ". " + deskCand(c.key, false))}">
+        <span class="desk-letter" style="background:${deskColor(c.letter)}">${c.letter}</span>${esc(deskCand(c.key, false).replace(D.name + " · ", ""))}</button>`).join("");
+  const others = d.people.filter(p => lineNames.includes(flat(p.name)))           // 같은 줄에 있는 다른 이름 사람만 버튼으로
+    .map(p => `<button class="dv-pick other" onclick="deskPickTo('${esc(d.doc_id)}','${esc(i.token)}','${esc(p.name_token)}|${esc(p.key)}',this.dataset.l)"
+        data-l="${esc(deskPerson(p))}">${esc(deskPerson(p))}</button>`).join("");
+  const owner = i.owner_letters.length ? `주인 ${i.owner_letters.map(l => deskDot(D.cards.find(x => x.letter === l).key)).join(", ")}`
+              : i.other_owners.length ? `주인: ${esc(i.other_owners.join("·"))} (다른 사람)` : "주인 없음";
+  const just = _deskJust && _deskJust.doc === d.doc_id && _deskJust.token === i.token;
+  const open = !done || _deskBoxOpen.has(i.token);
+  return `<div class="dv-box${done ? " ok" : " todo"}${just ? " just" : ""}" onmouseenter="deskFlash('${esc(i.token)}',true)" onmouseleave="deskFlash('${esc(i.token)}',false)">
+    <div class="dv-box-h"><span>${esc(DESK_LABEL[i.label]||i.label)}</span>${done ? '<span class="dv-ok">✓ 정리됨</span>' : '<span class="dv-todo">판단 필요</span>'}</div>
+    <div class="dv-val">${deskVal(i.token)}</div>
+    <div class="dv-meta">${owner}${lineNames.length ? ` · 같은 줄: ${esc(deskLineNames(d, i.token).join(", "))}` : ""}${just ? " · ✓ 방금 붙임" : ""}</div>
+    ${open ? `<div class="dv-picks">${btns}${others}</div>` : `<button class="desk-link" onclick="_deskBoxOpen.add('${esc(i.token)}');renderDesk()">주인 바꾸기</button>`}
+  </div>`;
+}
+
+function deskFlash(tok, on){                                                     // 상자에 마우스를 올리면 본문에서 그 값을 표시
+  document.querySelectorAll(`.dv-txt [data-tok="${CSS.escape(tok)}"]`).forEach(el => {
+    el.classList.toggle("flash", on);
+    if(on) el.scrollIntoView({block: "nearest", behavior: "smooth"});
+  });
+}
+
+function deskGo(k){                                                               // 문서 넘기기
+  if(!_deskData) return;
+  const n = _deskData.docs.length;
+  if(k < 0 || k >= n) return;
+  _deskDocIdx = k; _deskDocId = _deskData.docs[k].doc_id; _deskShowOther = false; _deskBoxOpen.clear();
+  _deskPick = null;
+  renderDesk();
+}
+
+function deskGoNextTodo(){                                                        // 판단 남은 다음 문서 (없으면 처음부터 찾음)
+  const D = _deskData; if(!D) return;
+  const n = D.docs.length;
+  for(let s = 1; s <= n; s++){
+    const k = (_deskDocIdx + s) % n;
+    if(deskDocInfo(D.docs[k]).pending.length){ deskGo(k); return; }
+  }
+}
+
+document.addEventListener("keydown", e => {                                       // ← → 로 문서 넘기기 (입력 중이 아닐 때만)
+  const desk = document.getElementById("tokenTab-desk");
+  if(!_deskData || !desk || desk.style.display === "none") return;
+  if(/^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || "")) return;
+  if(e.key === "ArrowLeft"){ deskGo(_deskDocIdx - 1); e.preventDefault(); }
+  if(e.key === "ArrowRight"){ deskGo(_deskDocIdx + 1); e.preventDefault(); }
+});
+
+function renderDesk(){
+  const D = _deskData; if(!D) return;
+  const checked = new Set([...document.querySelectorAll(".desk-mergeck:checked")].map(x => x.value));   // 다시 그려도 합치기 체크 유지
+  const oldStrip = document.getElementById("deskStrip");                          // 다시 그리기 전 슬라이드 위치 기억
+  const keepX = oldStrip && _deskStripDoc === _deskDocId ? oldStrip.scrollLeft : null;   // 같은 문서면 위치 유지, 문서가 바뀌면 그 문서 후보로
+  if(_deskDocId) _deskDocIdx = Math.max(0, D.docs.findIndex(x => x.doc_id === _deskDocId));   // 지금 문서 (아래 문서 보기와 같은 값)
+  else if(_deskDocIdx < 0) _deskDocIdx = Math.max(0, D.docs.findIndex(x => deskDocInfo(x).pending.length));   // 처음 열면 판단 남은 첫 문서
+  const curDoc = D.docs[Math.min(Math.max(_deskDocIdx, 0), D.docs.length - 1)];
+  const curLetters = new Set(curDoc ? curDoc.rows.map(r => r.letter) : []);       // 지금 문서에 나온 후보 글자
+  const cardHtml = c => {
+    const byLab = {}; c.identifiers.forEach(i => (byLab[i.label] = byLab[i.label] || []).push(i.token));
+    const labs = [...new Set([...DESK_SLOTS, ...Object.keys(byLab)])];
+    const here = curLetters.has(c.letter);                                        // 지금 보는 문서에 나온 후보인가
+    return `<div class="desk-card${here ? " here" : ""}" data-letter="${c.letter}" style="border-color:${deskColor(c.letter)}">
+      ${here ? `<div class="here-tag">지금 문서에 나옴</div>` : ""}
+      <h4><span class="desk-letter" style="background:${deskColor(c.letter)}">${c.letter}</span>
+          <span class="ttl">${esc(deskCand(c.key, true))}</span>
+          <span class="own" style="margin-left:auto;white-space:nowrap;flex-shrink:0;align-self:flex-start;${c.reg_id ? 'background:#e6f4ed;color:#2d7a50' : 'background:#fff3d6;color:#8a5a00'}">${c.reg_id ? "✓ 확정" : "미정"}</span></h4>
+      ${labs.filter(l => (byLab[l]||[]).length).map(l => `<div class="row"><b>${esc(DESK_LABEL[l]||l)}</b><span>${byLab[l].map(deskVal).join(", ")}</span></div>`).join("")}
+      ${labs.some(l => !(byLab[l]||[]).length) ? `<div class="gone">없음: ${labs.filter(l => !(byLab[l]||[]).length).map(l => esc(DESK_LABEL[l]||l)).join(" · ")}</div>` : ""}
+      <div class="row"><b>문서</b><span>${c.docs.slice(0,4).map(x => `<button class="doc-jump" onclick="deskJumpDoc('${esc(x)}')" title="이 문서를 아래에서 열기">${esc(x)}</button>`).join(" ")}${c.docs.length > 4 ? ` 외 ${c.docs.length-4}건` : ""}</span></div>
+      <div class="state" title="규칙 판정: ${esc((c.rules||[]).join(", ") || "-")}">${deskState(c)}</div>
+      <div style="display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap">
+        <label style="font-size:12.5px;display:flex;gap:4px;align-items:center"><input type="checkbox" class="desk-mergeck" value="${esc(c.key)}" onchange="deskMergeBar()" style="width:auto;margin:0"${checked.has(c.key) ? " checked" : ""}> 합치기 선택</label>
+        ${c.reg_id ? "" : `<button class="btn-reset" style="padding:4px 10px" onclick="deskConfirmAsk('${esc(c.key)}')">별개 인물로 확정</button>`}
+      </div>
+      ${_deskConfirmKey === c.key ? `<div style="margin-top:8px;padding:8px;border:1px dashed var(--line);border-radius:8px;background:var(--bg)">
+        <div style="font-size:12.5px;color:var(--ink2);margin-bottom:6px">같은 이름의 다른 후보와 <b>다른 사람</b>으로 확정해요. 메모는 선택이에요.</div>
+        <input type="text" id="deskConfirmNote" placeholder="예: 소속이 IT운영팀이라 여신심사팀 박도윤과 다른 사람" style="width:100%;margin-bottom:6px">
+        <div style="display:flex;gap:6px;justify-content:flex-end">
+          <button class="btn-reset" style="padding:4px 10px" onclick="deskConfirmAsk(null)">취소</button>
+          <button class="btn-primary" style="padding:4px 12px" onclick="deskConfirm('${esc(c.key)}')">확정</button>
+        </div></div>` : ""}
+    </div>`;
+  };
+  const todo = D.cards.filter(c => !c.reg_id), done = D.cards.filter(c => c.reg_id);   // 정할 후보 / 확정된 후보
+  const doneChips = done.map(c => `<label class="done-chip" title="합치기에 넣으려면 체크">
+      <input type="checkbox" class="desk-mergeck" value="${esc(c.key)}" onchange="deskMergeBar()"${checked.has(c.key) ? " checked" : ""}>
+      <span class="desk-letter" style="background:${deskColor(c.letter)}">${c.letter}</span>${esc(deskCand(c.key, false))}</label>`).join("");
+  const cards = (todo.length ? `<div class="desk-sec todo">정할 후보 ${todo.length}명
+        <span class="strip-count" id="deskStripCount"></span>
+        <span class="strip-nav"><button class="btn-reset strip-btn" onclick="deskStrip(-1)" aria-label="이전 후보">◀</button><button class="btn-reset strip-btn" onclick="deskStrip(1)" aria-label="다음 후보">▶</button></span></div>
+      <div class="desk-strip" id="deskStrip" onscroll="deskStripCount()">${todo.map(cardHtml).join("")}</div>`
+                             : `<div class="desk-sec ok">정할 후보가 없어요. 모두 확정됐어요.</div>`)
+    + (done.length ? `<div class="desk-sec">확정됨 ${done.length}명
+          <button class="desk-link" onclick="_deskShowDone=!_deskShowDone;renderDesk()">${_deskShowDone ? "카드 접기" : "카드로 펼치기"}</button></div>
+        ${_deskShowDone ? `<div class="desk-cards">${done.map(cardHtml).join("")}</div>` : `<div class="done-chips">${doneChips}</div>`}` : "");
+  const opts = (i) => D.cards.map(c => `<option value="${esc(D.token)}|${esc(c.key)}"${i.owner_letters.length === 1 && i.owner_letters[0] === c.letter ? " selected" : ""}>${c.letter}. ${esc(deskCand(c.key, false))}</option>`).join("");   // 이미 주인이 있으면 그 후보가 선택된 채로
+  const otherOpts = d => d.people.length                                         // 같은 문서에 나온 다른 이름의 사람
+    ? `<optgroup label="이 문서의 다른 사람">${d.people.map(p =>
+        `<option value="${esc(p.name_token)}|${esc(p.key)}">${esc(deskPerson(p))} · ${esc(d.doc_id)}</option>`).join("")}</optgroup>` : "";
+  // ── 문서 보기: 가운데 문서 한 건 + 오른쪽 판단 상자 ──
+  const info = D.docs.map(d => deskDocInfo(d));                                   // 문서마다 판단할 식별자 계산
+  const pendingIds = info.reduce((n, x) => n + x.pending.length, 0);
+  if(_deskDocId) _deskDocIdx = Math.max(0, D.docs.findIndex(d => d.doc_id === _deskDocId));   // 다시 그려도 같은 문서
+  else if(_deskDocIdx < 0) _deskDocIdx = Math.max(0, info.findIndex(x => x.pending.length));    // 처음 열면 판단 남은 첫 문서
+  if(_deskDocIdx >= D.docs.length) _deskDocIdx = 0;
+  const d = D.docs[_deskDocIdx], cur = info[_deskDocIdx];
+  _deskDocId = d ? d.doc_id : null;
+  const dots = info.map((x, k) => `<button class="dv-dot${x.pending.length ? " todo" : " ok"}${k === _deskDocIdx ? " on" : ""}"
+      title="${esc(D.docs[k].doc_id)} · ${x.pending.length ? "판단 " + x.pending.length + "개" : "정리됨"}" onclick="deskGo(${k})"></button>`).join("");
+  const box = (i, mine) => deskBox(d, i, mine);
+  const viewer = !d ? "" : `<div class="dv">
+    <div class="dv-doc${cur.pending.length ? " todo" : ""}">
+      <div class="dv-nav">
+        <button class="btn-reset dv-arrow" onclick="deskGo(_deskDocIdx-1)" ${_deskDocIdx ? "" : "disabled"} aria-label="이전 문서">◀</button>
+        <div class="dv-title"><b>${esc(d.doc_id)}</b> <span>${esc(d.doc_type)}</span>
+          <small>문서 ${_deskDocIdx + 1} / ${D.docs.length} · ${cur.pending.length ? `<span class="dv-todo-txt">판단 <b>${cur.pending.length}</b>개 남음</span>` : "✓ 정리됨"} · 전체 판단 ${pendingIds}개 남음</small></div>
+        <button class="btn-reset dv-arrow" onclick="deskGo(_deskDocIdx+1)" ${_deskDocIdx < D.docs.length - 1 ? "" : "disabled"} aria-label="다음 문서">▶</button>
+      </div>
+      <div class="dv-people">함께 나온 사람 ${d.rows.map(r => deskDot(D.cards.find(x => x.letter === r.letter).key)).join(" ")}
+        ${d.people.map(p => `<span class="pp">${esc(deskPerson(p))}</span>`).join("")}</div>
+      <div class="txt dv-txt">${deskLinesMark(d)}</div>
+      <div class="dv-dots">${dots}</div>
+      <div class="dv-help">← → 키로도 넘길 수 있어요 · 노란 줄 = ${esc(D.name)}이(가) 나온 줄</div>
+    </div>
+    <div class="dv-side">
+      <div class="dv-side-h">이 문서에서 정할 것</div>
+      <div id="deskBar"></div>
+      ${cur.mine.length ? cur.mine.map(i => box(i, true)).join("") : '<div class="dv-empty">이 이름과 이어진 식별자가 없어요.</div>'}
+      ${cur.other.length ? `<button class="desk-link" style="margin:4px 2px" onclick="_deskShowOther=!_deskShowOther;renderDesk()">${_deskShowOther ? "다른 사람 식별자 접기" : `다른 사람 식별자 ${cur.other.length}개 보기`}</button>
+        ${_deskShowOther ? cur.other.map(i => box(i, false)).join("") : ""}` : ""}
+      ${cur.pending.length === 0 && pendingIds ? `<button class="btn-primary" style="width:100%;margin-top:8px" onclick="deskGoNextTodo()">판단 남은 다음 문서로 ▶</button>` : ""}
+    </div>
+  </div>`;
+  document.getElementById("deskRight").innerHTML =
+    `<h3 style="margin:0 0 10px;font-family:'Noto Sans KR'">${esc(D.name)} <small style="font-size:13px;color:var(--ink2);font-weight:400">후보 ${D.cards.length}명 · 문서 ${D.docs.length}건</small>
+       <button class="btn-reset" style="margin-left:8px;padding:4px 10px;font-size:12.5px" onclick="switchTokenTab('history')">정리 기록 보기</button></h3>
+     ${deskGuide(D, pendingIds)}
+     ${cards}<div id="deskMergeBar"></div>${viewer || '<div id="deskBar"></div>'}`;
+  if(checked.size) deskMergeBar();                                                // 펼치기·접기 뒤에도 합치기 바 유지
+  if(_deskPick) renderDeskBar();
+  const strip = document.getElementById("deskStrip");
+  if(strip){
+    if(keepX !== null) strip.scrollLeft = keepX;                                  // 같은 문서: 보던 위치 그대로
+    else { const h = strip.querySelector(".desk-card.here"); strip.scrollLeft = h ? h.offsetLeft - strip.offsetLeft - 4 : 0; }   // 문서가 바뀌면 그 문서 후보로 이동
+    _deskStripDoc = _deskDocId;
+    deskStripCount();
+  }
+}
+let _deskStripDoc = null;                                                          // 슬라이드 위치를 맞춘 문서
+function deskStrip(dir){                                                           // ◀ ▶: 보이는 폭만큼 넘기기
+  const s = document.getElementById("deskStrip"); if(!s) return;
+  s.scrollBy({left: dir * (s.clientWidth - 40), behavior: "smooth"});
+}
+function deskStripCount(){                                                         // '5–8 / 40' 표시
+  const s = document.getElementById("deskStrip"), out = document.getElementById("deskStripCount"); if(!s || !out) return;
+  const cards = [...s.children], L = s.scrollLeft, R = L + s.clientWidth;
+  const vis = cards.map((c, i) => [i, c.offsetLeft - s.offsetLeft]).filter(([i, x]) => x >= L - 5 && x + cards[i].offsetWidth <= R + 5).map(([i]) => i);
+  out.textContent = vis.length ? `${vis[0] + 1}–${vis[vis.length - 1] + 1} / ${cards.length}` : `${cards.length}명`;
+}
+function deskJumpDoc(docId){                                                       // 카드의 문서 번호 → 아래 문서 보기에서 그 문서 열기
+  const k = _deskData.docs.findIndex(d => d.doc_id === docId);
+  if(k < 0) return;
+  deskGo(k);
+  const v = document.querySelector(".dv"); if(v) v.scrollIntoView({behavior: "smooth", block: "start"});
+}
+
+function deskErr(data, fallback){                                              // 서버 오류 내용을 사람이 읽을 글로
+  const d = data && data.detail;
+  if(!d) return fallback;
+  if(typeof d === "string") return d;
+  if(Array.isArray(d)) return "입력 형식 오류: " + d.map(x => (x.loc || []).slice(-1)[0] + " " + (x.msg || "")).join(", ");
+  return fallback;
+}
+
+function deskLineNames(d, tok){                                                 // 식별자가 나온 줄에 함께 있는 이름들
+  const line = (d.text.split("\n").find(l => l.includes(tok)) || "");
+  return [...new Set([...line.matchAll(/<PERSON_[0-9a-f]+>/g)].map(m => _deskRaw[m[0]] || "이름"))];
+}
+
+function deskSettled(d, i){                                                      // 판단할 필요가 없는 식별자인가
+  const owners = i.owner_letters.length === 1 ? [_deskData.name] : i.owner_letters.length ? [] : i.other_owners;
+  if(owners.length !== 1) return false;                                           // 주인이 없거나 여럿이면 판단 필요
+  const flat = x => String(x).replace(/\s+/g, "");                               // '김 수아' = '김수아'
+  const line = deskLineNames(d, i.token).map(flat);
+  return !line.length || line.includes(flat(owners[0]));                          // 같은 줄에 '다른 사람' 이름만 있을 때만 다시 보게 한다
+}
+
+function deskToggle(docId){                                                       // 문서 펼치기·접기
+  if(_deskOpen.has(docId)) _deskOpen.delete(docId); else _deskOpen.add(docId);
+  renderDesk();
+}
+
+function deskGuide(D, pendingIds){                                                // 이름 맨 위 안내: 무엇을 판단해야 하나
+  const open = D.cards.filter(c => !c.reg_id);
+  const tips = [];
+  if(D.cards.length > 1 && open.length){
+    const depts = [...new Set(D.cards.flatMap(c => c.depts))];
+    tips.push(`후보 <b>${D.cards.map(c => c.letter).join("·")}</b>가 같은 사람인지 정해 주세요 (아직 정하지 않은 후보 ${open.length}명).
+      같은 사람이면 카드의 <b>합치기 선택</b>, 다른 사람이면 <b>별개 인물로 확정</b>.` +
+      (depts.length > 1 ? ` <span style="color:var(--ink2)">참고: 소속이 서로 달라요 (${esc(depts.join(" / "))})</span>` : ""));
+  } else if(open.length){
+    tips.push(`같은 이름의 다른 후보가 없어요. 이 사람으로 맞으면 <b>별개 인물로 확정</b>을 눌러 정리를 끝내세요.`);
+  }
+  if(pendingIds) tips.push(`주인을 정해야 하는 식별자 <b>${pendingIds}개</b>: 가운데 문서를 넘기면서 오른쪽 상자에서 주인을 골라 주세요.`);
+  if(!tips.length) return '<div class="desk-bar" style="position:static;margin:0 0 12px;border-color:var(--ok)">✓ 이 이름은 더 정할 게 없어요.</div>';
+  return `<div class="desk-bar" style="position:static;margin:0 0 12px;border-color:#e0b64a"><b>판단할 것</b>${tips.map(t => `<div class="why" style="font-size:13.5px;color:var(--ink)">· ${t}</div>`).join("")}</div>`;
+}
+
+function deskLine(d, tok){                                                     // 식별자가 나온 줄에 함께 있는 이름 (판단 도움)
+  const names = deskLineNames(d, tok);
+  return names.length ? `<span class="pill line">같은 줄: ${esc([...new Set(names)].join(", "))}</span>` : "";   // 이름이 없으면 칩을 안 보인다
+}
+
+async function deskPreview(docId, ident, sel){
+  const target = sel.value;
+  if(!target){ _deskPick = null; document.getElementById("deskBar").innerHTML = ""; return; }
+  return deskPickTo(docId, ident, target, sel.options[sel.selectedIndex].text);
+}
+
+async function deskPickTo(docId, ident, target, labelText){                       // 상자 버튼·선택 상자 공통: 미리보기 만들기
+  const [nameToken, key] = target.split("|");
+  const label = String(labelText || "").replace(/^[A-Z]\. /, "");                // 보이는 이름표 그대로
+  const body = {name_token: nameToken, identifier: ident, target_key: key, origin_doc: docId};
+  const res = await fetch("/api/admin/person-desk/attach-preview", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)});
+  const data = await res.json().catch(() => ({}));
+  if(!res.ok){ showAdminToast(deskErr(data, "미리보기를 만들지 못했어요.")); return; }
+  _deskPick = {body, data, label, own: nameToken === _deskData.token};
+  renderDeskBar();
+}
+
+function renderDeskBar(){
+  const {body, data, label, own} = _deskPick;
+  const card = own ? _deskData.cards.find(c => c.key === body.target_key) : null;   // 다른 이름의 사람이면 카드 없음
+  const who = card ? deskDot(card.key) : `<b>${esc(label)}</b>`;
+  const no = own ? Object.fromEntries(_deskData.docs.map(d => [d.doc_id, d.no])) : {};   // 다른 이름이면 문서 번호 대신 ID
+  const word = {already:"이미 이 사람", new:"새로 이어짐", conflict:"충돌", ambiguous:"판단 불가", other_owner:"다른 인물 것", unchanged:"변화 없음"};
+  const boxes = data.docs.map(s => `<span class="desk-box ${s.state}" title="${esc(s.doc_id)} · ${word[s.state]}${s.why ? ' · '+esc(s.why) : ''}"
+      onclick="document.getElementById('deskdoc-${s.doc_id}')?.scrollIntoView({behavior:'smooth',block:'center'})">${no[s.doc_id]||esc(s.doc_id)}</span>`).join("");
+  const whys = data.docs.filter(s => s.why).map(s => `<div class="why">${no[s.doc_id] ? no[s.doc_id] + "번 " : ""}${esc(s.doc_id)}: ${esc(s.why)}</div>`).join("");
+  document.querySelectorAll(".desk-doc").forEach(el => el.classList.remove("hl"));
+  data.docs.filter(s => s.state === "new").forEach(s => document.getElementById("deskdoc-" + s.doc_id)?.classList.add("hl"));
+  if(!(data.link_pids || []).length && !(data.attach_pids || []).length){          // 고른 사람이 이미 주인이면 바꿀 게 없다
+    document.getElementById("deskBar").innerHTML = `<div class="desk-bar">
+      <b>${esc(DESK_LABEL[data.label]||data.label)} ${deskVal(body.identifier)}</b> 은(는) 이미 ${who} 것으로 되어 있어요. 바꿀 게 없어요.
+      <div style="display:flex;justify-content:flex-end;margin-top:6px"><button class="btn-reset" onclick="_deskPick=null;renderDesk()">닫기</button></div></div>`;
+    return;
+  }
+  document.getElementById("deskBar").innerHTML = `<div class="desk-bar">
+    <b>${esc(DESK_LABEL[data.label]||data.label)} ${deskVal(body.identifier)}</b> 을(를)
+    ${who} 것으로 붙이면
+    → 이 사람의 문서 <b>${data.summary.target_after}</b>/${data.summary.total}건 (새로 이어짐 <b>${data.summary.new}</b>, 막힘 ${data.summary.blocked})
+    <div class="boxes">${boxes}</div>${whys}
+    <div style="display:flex;gap:8px;justify-content:flex-end;align-items:center;margin-top:6px">
+      <input type="text" id="deskNote" placeholder="메모 (선택)" style="flex:1;max-width:320px">
+      <button class="btn-reset" onclick="_deskPick=null;renderDesk()">취소</button>
+      <button class="btn-primary" ${data.summary.new ? "" : "disabled"} onclick="deskAttach()">확정</button>
+    </div></div>`;
+}
+
+async function deskAttach(){
+  _deskBulkUndo = false;                                                          // 다른 작업을 하면 '되돌리기'는 그 작업을 가리킨다
+  const body = {..._deskPick.body};                                              // 미리보기와 같은 요청
+  const note = document.getElementById("deskNote").value.trim();
+  if(note) body.note = note;                                                      // 메모는 쓴 경우에만 보낸다
+  const res = await fetch("/api/admin/person-desk/attach", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)});
+  const data = await res.json().catch(() => ({}));
+  if(!res.ok){ showAdminToast(deskErr(data, `붙이지 못했어요 (서버 오류 ${res.status}). 서버 터미널의 오류 메시지를 확인해 주세요.`)); return; }
+  _deskJust = {doc: body.origin_doc, token: body.identifier};                       // 다시 그린 뒤에도 어느 칩인지 보이게
+  showAdminToast(`붙였어요. 행 ${data.touched}개를 한 사람으로 이었어요.`);
+  await loadDeskNames();
+  await deskReopen(_deskData.token);
+}
+
+async function deskReopen(token){                                              // 다시 열되 '방금 붙임' 표시는 유지
+  const keep = _deskJust;
+  await openDeskName(token);
+  _deskJust = keep; renderDesk();
+  const n = _deskNames.find(x => x.token === token);
+  if(!n) showAdminToast("이 이름은 정할 후보가 더 없어서 목록에서 빠졌어요. '전체'로 보면 다시 찾을 수 있어요.");
+}
+
+function deskMergeBar(){                                                          // 합치기 선택이 2개 이상이면 사유 입력 바
+  const keys = [...document.querySelectorAll(".desk-mergeck:checked")].map(x => x.value);
+  const bar = document.getElementById("deskMergeBar");
+  if(keys.length < 2){ bar.innerHTML = ""; return; }
+  bar.innerHTML = `<div class="desk-bar" style="position:static;margin:0 0 12px">
+    <b>${keys.map(k => deskDot(k)).join(" + ")}</b> 을(를) 한 사람으로 합칩니다. 공통 식별자 없이 관리자 판단으로 잇는 거라 사유가 꼭 필요해요.
+    <div style="display:flex;gap:8px;margin-top:8px"><input type="text" id="deskMergeNote" placeholder="합치는 사유 (예: IT0063 고객명에 (임직원) 표기, 같은 여신심사팀)" style="flex:1">
+    <button class="btn-primary" onclick="deskMerge()">선택한 후보 합치기</button></div></div>`;
+}
+
+async function deskMerge(){
+  _deskBulkUndo = false;                                                          // 다른 작업을 하면 '되돌리기'는 그 작업을 가리킨다
+  const keys = [...document.querySelectorAll(".desk-mergeck:checked")].map(x => x.value);
+  const note = document.getElementById("deskMergeNote").value.trim();
+  if(!note){ showAdminToast("합치는 사유를 적어 주세요."); return; }
+  const res = await fetch("/api/admin/person-desk/merge", {method:"POST", headers:{"Content-Type":"application/json"},
+    body: JSON.stringify({name_token: _deskData.token, keys, note})});
+  const data = await res.json().catch(() => ({}));
+  if(!res.ok){ showAdminToast(deskErr(data, `합치지 못했어요 (서버 오류 ${res.status}).`)); return; }
+  showAdminToast(`합쳤어요. 행 ${data.touched}개를 한 사람으로 이었어요.`);
+  await loadDeskNames(); await deskReopen(_deskData.token);
+}
+
+function deskConfirmAsk(key){                                                    // 카드 안에 메모 입력칸 열기·닫기
+  _deskConfirmKey = key;
+  renderDesk();
+  if(key) document.getElementById("deskConfirmNote")?.focus();
+}
+
+async function deskConfirm(key){
+  _deskBulkUndo = false;                                                          // 다른 작업을 하면 '되돌리기'는 그 작업을 가리킨다
+  const note = (document.getElementById("deskConfirmNote")?.value || "").trim();
+  const body = {name_token: _deskData.token, key};
+  if(note) body.note = note;                                                      // 메모는 쓴 경우에만 보낸다
+  _deskConfirmKey = null;
+  const res = await fetch("/api/admin/person-desk/confirm", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify(body)});
+  const data = await res.json().catch(() => ({}));
+  if(!res.ok){ showAdminToast(deskErr(data, `확정하지 못했어요 (서버 오류 ${res.status}).`)); return; }
+  showAdminToast("별개 인물로 확정했어요.");
+  await loadDeskNames(); await deskReopen(_deskData.token);
+}
+
+async function deskUndo(){
+  const res = await fetch("/api/admin/person-desk/undo", {method:"POST"});
+  const data = await res.json().catch(() => ({}));
+  if(!res.ok){ showAdminToast(deskErr(data, "되돌리지 못했어요.")); return; }
+  showAdminToast(`되돌렸어요 (행 ${data.restored}개).`);
+  _deskJust = null; _deskBulkUndo = false;                                        // 되돌리기는 마지막 작업 하나뿐
+  await loadDeskNames();
+  if(_deskCur && _deskData) await openDeskName(_deskCur);
 }
 
 function showTokenReview(){
@@ -1032,6 +1801,7 @@ async function searchTokens(page){
   const params = new URLSearchParams({page, size: 20});
   if(q) params.set("q", q);
   if(label) params.set("label", label);
+  params.set("sort", document.getElementById("tokenSort").value);                   // 정렬 방식
   try {
     const res = await fetch("/api/admin/tokens?" + params);
     if(!res.ok) throw new Error(res.status);
@@ -1064,6 +1834,7 @@ async function searchTokens(page){
 function resetTokenFilter(){
   document.getElementById("tokenSearchInput").value = "";
   document.getElementById("tokenLabelFilter").value = "";
+  document.getElementById("tokenSort").value = "recent";
   searchTokens(1);
 }
 
@@ -1086,6 +1857,7 @@ async function searchPersons(page){
   const params = new URLSearchParams({page, size: 20});
   if(q) params.set("q", q);
   if(status) params.set("status", status);
+  params.set("sort", document.getElementById("personSort").value);                  // 정렬 방식
   try {
     const res = await fetch("/api/admin/persons?" + params);
     if(!res.ok) throw new Error(res.status);
@@ -1126,6 +1898,7 @@ async function searchPersons(page){
 function resetPersonFilter(){
   document.getElementById("personSearchInput").value = "";
   document.getElementById("personStatusFilter").value = "";
+  document.getElementById("personSort").value = "recent";
   searchPersons(1);
 }
 
@@ -1921,5 +2694,6 @@ async function submitDrVerdict(token, verdict){
   } catch(e){ showAdminToast("판정 저장에 실패했어요.", "fail"); }
 }
 
+applyNums();
 loadStats();
 loadDocs(1);

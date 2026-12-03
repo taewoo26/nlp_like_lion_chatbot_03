@@ -54,7 +54,10 @@
     <section id="page-dashboard" class="page-section active">
       <div class="main-header">
         <h2>오늘의 창구 현황</h2>
-        <span class="scope">표시 범위: 내 doc type 권한(전체) 기준</span>
+        <span style="display:flex;align-items:center;gap:12px">
+          <span class="scope">표시 범위: 내 doc type 권한(전체) 기준</span>
+          <button class="num-toggle" id="numToggle" onclick="toggleNums()">👁 남은 건수 보기</button>
+        </span>
       </div>
 
       <div class="stats">
@@ -75,31 +78,20 @@
         </div>
       </div>
 
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:20px">
-        <div class="review-banner" style="cursor:pointer" onclick="showTokenReview()">
-          <div class="label">인물 검수 대기</div>
-          <div class="value" id="reviewCount">-<small>건</small></div>
-          <div class="sub" id="reviewSub">조회 중…</div>
-        </div>
-        <div class="review-banner" style="cursor:pointer;background:var(--wood)" onclick="showPage('detection-review')">
-          <div class="label">탐지 검수 대기</div>
-          <div class="value" id="detectionReviewCount">-<small>건</small></div>
-          <div class="sub" id="detectionReviewSub">조회 중…</div>
-        </div>
+      <div class="act-head"><h3>사용 현황</h3><small id="actUpdated">불러오는 중…</small></div>
+      <div class="kpis">
+        <div class="kpi"><div class="k"><span class="live-dot"></span>지금 접속 중</div><div class="v" id="kpiOnline">-<small>명</small></div><div class="s" id="kpiOnlineSub">최근 5분 안에 활동</div></div>
+        <div class="kpi"><div class="k">오늘 질의</div><div class="v" id="kpiQueries">-<small>건</small></div><div class="s">챗봇에 들어온 질문</div></div>
+        <div class="kpi"><div class="k">오늘 사용한 사람</div><div class="v" id="kpiUsers">-<small>명</small></div><div class="s">질문한 사번 수</div></div>
+        <div class="kpi"><div class="k">오늘 원문 복원</div><div class="v" id="kpiRestores">-<small>건</small></div><div class="s">사유와 함께 감사 로그에 남은 수</div></div>
       </div>
-
-      <div class="stat-row" style="margin-bottom:16px">
-        <div class="stat-card" style="cursor:pointer" onclick="showPage('feedback')">
-          <div class="label">👍 피드백</div>
-          <div class="value" id="feedbackGoodCount">-<small>건</small></div>
-          <div class="sub" id="feedbackGoodSub">도움 됨</div>
-        </div>
-        <div class="stat-card" style="cursor:pointer" onclick="showPage('feedback')">
-          <div class="label">🚨 오답 신고</div>
-          <div class="value" id="feedbackBadCount">-<small>건</small></div>
-          <div class="sub" id="feedbackBadSub">틀린 답</div>
-        </div>
+      <div class="charts">
+        <div class="chart-card"><h4>최근 14일 질의 수</h4><div class="cap">하루에 챗봇에 들어온 질문 수</div><div id="chartQueries"></div></div>
+        <div class="chart-card"><h4>오늘 시간대별 질의</h4><div class="cap">0시 ~ 23시</div><div id="chartHours"></div></div>
+        <div class="chart-card"><h4>최근 14일 적재 문서</h4><div class="cap">처음 적재된 날 기준 문서 수</div><div id="chartDocsDay"></div></div>
+        <div class="chart-card"><h4>문서 종류별 적재</h4><div class="cap">doc type 별 문서 수</div><div id="chartDocsType"></div></div>
       </div>
+      <div class="chart-tip" id="chartTip"></div>
 
       <div class="info-row">
         <div class="info-card">
@@ -117,6 +109,37 @@
           <div class="level"><b class="lv2">Lv2</b> 업무 문서 전체 · 원문 복원 (비밀번호 확인 후) + 관리실</div>
         </div>
       </div>
+
+      <!-- 검수 진행률·피드백: 맨 아래로 (운영 숫자는 위에서 먼저 보이게) -->
+      <div class="act-head"><h3>검수 · 피드백</h3><small>숫자는 '남은 건수 보기'를 눌러야 보여요</small></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:20px">
+        <div class="review-banner" style="cursor:pointer" onclick="showTokenReview()">
+          <div class="label">인물 검수 진행률</div>
+          <div class="value" id="reviewCount">-<small>%</small></div>
+          <div class="bar"><i id="reviewBar" style="width:0"></i></div>
+          <div class="sub" id="reviewSub">조회 중…</div>
+        </div>
+        <div class="review-banner" style="cursor:pointer;background:var(--wood)" onclick="showPage('detection-review')">
+          <div class="label">탐지 검수 진행률</div>
+          <div class="value" id="detectionReviewCount">-<small>%</small></div>
+          <div class="bar"><i id="detectionBar" style="width:0"></i></div>
+          <div class="sub" id="detectionReviewSub">조회 중…</div>
+        </div>
+      </div>
+
+      <div class="stat-row" style="margin-bottom:16px;display:grid;grid-template-columns:1fr 1fr;gap:16px">   <!-- 피드백 두 칸 나란히 -->
+        <div class="stat-card" style="cursor:pointer" onclick="showPage('feedback')">
+          <div class="label">👍 피드백</div>
+          <div class="value" id="feedbackGoodCount">-<small>건</small></div>
+          <div class="sub" id="feedbackGoodSub">도움 됨</div>
+        </div>
+        <div class="stat-card" style="cursor:pointer" onclick="showPage('feedback')">
+          <div class="label">🚨 오답 신고</div>
+          <div class="value" id="feedbackBadCount">-<small>건</small></div>
+          <div class="sub" id="feedbackBadSub">틀린 답</div>
+        </div>
+      </div>
+
     </section>
 
     <!-- ═══ 문서 관리 ═══ -->
@@ -153,6 +176,16 @@
           <label>적재 종료일</label>
           <input type="date" id="filterDateTo">
         </div>
+        <div class="filter-group">
+          <label for="docSortSel">정렬</label>
+          <select id="docSortSel" onchange="pickDocSort(this.value)">
+            <option value="created_at|desc">최근 적재순</option>
+            <option value="created_at|asc">오래된 적재순</option>
+            <option value="doc_id|asc">문서 ID순</option>
+            <option value="doc_id|desc">문서 ID 역순</option>
+            <option value="doc_type|asc">doc type순</option>
+          </select>
+        </div>
         <button class="btn-primary" onclick="filterDocs()">조회</button>
         <button class="btn-restore" id="restoreModeBtn" onclick="toggleRestoreMode()">🔓 원문 복원</button>
       </div>
@@ -163,7 +196,7 @@
             <th class="sortable" data-sort="doc_id" onclick="sortDocs(this)">문서 ID<span class="sort-arrow">↕</span></th>
             <th class="sortable" data-sort="doc_type" onclick="sortDocs(this)">doc type<span class="sort-arrow">↕</span></th>
             <th>적재 상태</th>
-            <th class="sortable desc" data-sort="created_at" onclick="sortDocs(this)">적재일<span class="sort-arrow">↓</span></th>
+            <th class="sortable desc" data-sort="created_at" onclick="sortDocs(this)">적재 시각<span class="sort-arrow">↓</span></th>
             <th class="sortable" data-sort="chunk_count" onclick="sortDocs(this)">청크<span class="sort-arrow">↕</span></th>
             <th>작업</th>
           </tr>
@@ -238,6 +271,8 @@
         <button class="log-tab active" onclick="switchTokenTab('search',this)">토큰 검색</button>
         <button class="log-tab" onclick="switchTokenTab('person',this)">인물 사전</button>
         <button class="log-tab" onclick="switchTokenTab('review',this)">인물 검수 <b id="reviewTotal" style="font-size:11px;margin-left:2px">-</b></button>
+        <button class="log-tab" onclick="switchTokenTab('desk',this)">인물 정리 <b style="font-size:11px;margin-left:2px">실험</b></button>
+        <button class="log-tab" onclick="switchTokenTab('history',this)">정리 기록</button>
       </div>
 
       <!-- 토큰 검색 -->
@@ -254,6 +289,10 @@
               <option>PERSON</option><option>PHONE_NUMBER</option><option>EMAIL</option>
               <option>ACCOUNT</option><option>ADDRESS</option><option>CARD_NUMBER</option>
             </select>
+          </div>
+          <div class="filter-group">
+            <label for="tokenSort">정렬</label>
+            <select id="tokenSort" onchange="searchTokens(1)"><option value="recent">최근 적재순</option><option value="old">오래된 적재순</option><option value="name">가나다·abc순</option><option value="label">라벨별</option></select>
           </div>
           <button class="btn-primary" onclick="searchTokens(1)">조회</button>
           <button class="btn-reset" onclick="resetTokenFilter()">초기화</button>
@@ -285,6 +324,10 @@
               <option value="resolved">확정</option>
               <option value="pending">임시</option>
             </select>
+          </div>
+          <div class="filter-group">
+            <label for="personSort">정렬</label>
+            <select id="personSort" onchange="searchPersons(1)"><option value="recent">최근 적재순</option><option value="old">오래된 적재순</option><option value="name">이름 가나다순</option><option value="doc">문서 ID순</option></select>
           </div>
           <button class="btn-primary" onclick="searchPersons(1)">조회</button>
           <button class="btn-reset" onclick="resetPersonFilter()">초기화</button>
@@ -322,6 +365,10 @@
               <option value="resolved">해결</option>
             </select>
           </div>
+          <div class="filter-group">
+            <label for="reviewSort">정렬</label>
+            <select id="reviewSort" onchange="loadReviews(1)"><option value="priority">처리할 것 먼저</option><option value="name">이름 가나다순</option><option value="doc">문서 ID순</option><option value="recent">최근 적재순</option></select>
+          </div>
           <button class="btn-primary" onclick="loadReviews(1)">조회</button>
           <button class="btn-reset" onclick="resetReviewFilter()">초기화</button>
         </div>
@@ -334,6 +381,58 @@
           <tbody id="reviewBody"></tbody>
         </table>
         <div class="pagination" id="reviewPagination"></div>
+      </div>
+
+      <!-- 정리 기록 (로컬 실험): 인물 정리에서 내린 결정 보기·취소 -->
+      <div id="tokenTab-history" style="display:none">
+        <div class="filter-bar">
+          <div class="filter-group">
+            <label for="histFilter">이름</label>
+            <input type="text" id="histFilter" placeholder="예: 김민준" oninput="renderHistory()">
+          </div>
+          <div class="filter-group">
+            <label for="histAction">작업</label>
+            <select id="histAction" onchange="renderHistory()">
+              <option value="">전체</option>
+              <option value="confirm">별개 인물로 확정</option>
+              <option value="confirm_bulk">한 번에 확정</option>
+              <option value="merge">후보 합치기</option>
+              <option value="attach">식별자 붙이기</option>
+            </select>
+          </div>
+          <button class="btn-reset" onclick="loadHistory()">새로 고침</button>
+        </div>
+        <div class="result-count" id="histCount"></div>
+        <table class="data-table">
+          <thead><tr><th style="width:150px">시각</th><th>작업</th><th>이름</th><th>내용</th><th>메모</th><th style="width:220px"></th></tr></thead>
+          <tbody id="histBody"></tbody>
+        </table>
+      </div>
+
+      <!-- 인물 정리 (로컬 실험) -->
+      <div id="tokenTab-desk" style="display:none">
+        <div class="desk">
+          <div class="desk-left">
+            <div class="filter-group">
+              <label for="deskFilter">이름 찾기</label>
+              <input type="text" id="deskFilter" placeholder="예: 권도하" oninput="renderDeskNames()">
+            </div>
+            <div class="filter-group">
+              <label for="deskView">보기</label>
+              <select id="deskView" onchange="loadDeskNames()">
+                <option value="ambiguous">헷갈리는 이름 (후보 2명 이상)</option>
+                <option value="open">정할 후보가 남은 이름 전부</option>
+                <option value="all">전체 (정리 끝난 이름 포함)</option>
+              </select>
+            </div>
+            <div class="result-count" id="deskCount"></div>
+            <div id="deskBulk"></div>
+            <div id="deskNames"></div>
+          </div>
+          <div class="desk-right" id="deskRight">
+            <div class="desk-empty">왼쪽에서 이름을 고르세요. 후보별 식별자와 관련 문서가 여기에 모여요.</div>
+          </div>
+        </div>
       </div>
 
       <!-- 인물 병합 모달 -->
