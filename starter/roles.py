@@ -35,6 +35,7 @@ WINDOW = 3               # 이름 앞뒤 어절 수
 
 _JOSA = ("께서", "에게", "한테", "으로", "께", "은", "는", "이", "가", "을", "를", "의", "도", "만",
          "와", "과", "로", "에", "들")
+_ROLE_SUFFIX = ("문서", "정보", "관련", "건", "측", "쪽")
 _PUNCT = " \t,.;!?·()[]{}<>\"'|/~-"
 _TEAM_END = re.compile(r"[가-힣A-Za-z]+(?:팀|부|실|센터|본부|지점)\s*$")
 _SIGN_AFTER = re.compile(r"\s*(?:드림|올림)\s*$")
@@ -82,12 +83,18 @@ def default_rules():
 
 
 def _candidates(word):
-    """'대리가,' → ['대리가', '대리'] : 앞뒤 문장부호를 떼고, 조사를 뗀 형태도 후보로."""
+    """'대리가,' → ['대리가', '대리'] : 앞뒤 문장부호를 떼고, 조사를 뗀 형태도 후보로.
+    '고객문서' → ['고객문서', '고객'] : 역할어 뒤 접미사(_ROLE_SUFFIX)도 떼어 본다."""
     w = word.strip(_PUNCT)
     out = [w] if w else []
     for josa in _JOSA:
         if w.endswith(josa) and len(w) > len(josa):
             out.append(w[: -len(josa)])
+    for suffix in _ROLE_SUFFIX:
+        if w.endswith(suffix) and len(w) > len(suffix):
+            stem = w[: -len(suffix)]
+            if stem not in out:
+                out.append(stem)
     return out
 
 
