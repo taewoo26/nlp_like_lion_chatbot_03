@@ -19,7 +19,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import yaml
@@ -234,3 +234,35 @@ def _parse_team_levels(items: list, teams: dict | None = None) -> tuple:
         seen.add((team_cd, position))
         rules.append(TeamLevelRule(team_cd, position, level, rationale))
     return tuple(rules)
+
+
+# --- 관리자 화면에서 바꾼 문서 종류 (DB policy.doc_type_level) ---------------------------
+MAX_DOC_TYPE_LEN = 50                                   # 문서 종류 이름 최대 길이
+
+
+def check_doc_type_entry(doc_type: str, min_level: int, category: str) -> str | None:
+    """관리자가 등록·수정하려는 문서 종류 값 검사. 문제가 없으면 None, 있으면 화면에 보여 줄 이유."""
+    if not doc_type or doc_type != doc_type.strip() or len(doc_type) > MAX_DOC_TYPE_LEN:
+        return f"문서 종류 이름은 앞뒤 공백 없이 1~{MAX_DOC_TYPE_LEN}자여야 합니다."
+    if category not in CATEGORY_BASE_LEVEL:
+        return f"분류는 {', '.join(CATEGORY_BASE_LEVEL)} 중 하나여야 합니다."
+    if min_level not in VALID_LEVELS:
+        return f"레벨은 {', '.join(map(str, VALID_LEVELS))} 중 하나여야 합니다."
+    if min_level < CATEGORY_BASE_LEVEL[category]:       # load_policy 와 같은 규칙: 분류 기본 레벨보다 낮출 수 없다
+        return f"분류 {category}는 Lv{CATEGORY_BASE_LEVEL[category]}보다 낮게 둘 수 없습니다."
+    return None
+
+
+def with_overrides(base: AccessPolicy, rows) -> AccessPolicy:
+    """yaml 정책(base) 위에 관리자 화면에서 등록·수정한 문서 종류를 얹은 정책을 돌려준다.
+
+    rows: [(doc_type, min_level, category), ...]. 같은 종류면 관리자 값이 우선한다.
+    규칙에 맞지 않는 행은 무시한다(=yaml 값 또는 미등록 그대로: 모르면 막는 쪽)."""
+    min_levels = dict(base.min_levels)                  # 원본은 건드리지 않고 복사
+    categories = dict(base.categories or {})
+    for doc_type, min_level, category in rows:
+        if check_doc_type_entry(doc_type, int(min_level), category):
+            continue                                    # 잘못된 값은 적용하지 않음
+        min_levels[doc_type] = int(min_level)
+        categories[doc_type] = category
+    return replace(base, min_levels=min_levels, categories=categories)

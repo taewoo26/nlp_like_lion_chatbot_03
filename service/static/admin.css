@@ -489,3 +489,89 @@ main{overflow-y:auto;padding:28px 32px 40px;position:relative}
 /* 판단이 남은 문서: 빨간 테두리 */
 .dv-doc.todo{border:3px solid #e0524a;box-shadow:0 0 0 4px rgba(224,82,74,.12)}
 .dv-todo-txt{color:#c23a32;font-weight:700}
+
+/* 문서 종류 관리 */
+.dt-alert{background:#fff4e0;border:1px solid #f1d39a;color:#7a5410;border-radius:12px;padding:12px 16px;margin-bottom:16px;cursor:pointer;font-size:14px}
+.dt-alert:hover{background:#ffedd0}
+.dt-alert .dt-go{float:right;font-weight:700}
+.dt-h{font-size:16px;margin:8px 0 4px}
+.dt-h small{font-weight:500;color:var(--ink2);font-size:13px;margin-left:6px}
+.dt-help{font-size:13px;color:var(--ink2);margin:0 0 12px}
+.dt-new-list{display:grid;gap:12px;margin-bottom:28px}
+.dt-card{background:var(--wall);border:2px solid #f1d39a;border-radius:12px;padding:14px 16px}
+.dt-card-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.dt-name{font-size:16px;font-weight:700}
+.dt-meta{font-size:12.5px;color:var(--ink2)}
+.dt-prev{margin:10px 0}
+.dt-prev summary{cursor:pointer;font-size:13px;color:var(--ink2)}
+.dt-sample{margin-top:8px;font-size:12.5px}
+.dt-sample pre{white-space:pre-wrap;background:var(--bg2);border-radius:8px;padding:8px 10px;margin:4px 0 0;font-family:inherit;max-height:160px;overflow:auto}
+.dt-form{display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap}
+.dt-form label{display:flex;flex-direction:column;gap:4px;font-size:12.5px;color:var(--ink2)}
+.dt-form .dt-grow{flex:1;min-width:220px}
+.dt-input{font:inherit;font-size:13.5px;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink);width:100%;box-sizing:border-box}
+.dt-cat-help{font-size:12px;color:var(--ink2);margin-top:6px}
+.dt-empty{color:var(--ink2);font-size:13.5px;padding:14px;background:var(--wall);border-radius:10px}
+.dt-by{font-size:11.5px;color:var(--ink2);margin-top:2px}
+.dt-editing td{background:#fffbea}
+.btn-doctypes{font-family:"Noto Sans KR";font-weight:600;font-size:13.5px;padding:10px 16px;border-radius:10px;border:1px solid var(--line);background:var(--wall);color:var(--ink);cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:6px}
+.btn-doctypes:hover{background:var(--bg2)}
+.dt-badge{background:#e0524a;color:#fff;border-radius:999px;font-size:11.5px;font-weight:700;padding:1px 7px;line-height:1.5}
+
+/* 레벨별 열람 범위 */
+.am-card{background:var(--wall);border:1px solid var(--line);border-radius:14px;padding:18px 20px;margin-bottom:22px}
+.am-head{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;flex-wrap:wrap;margin-bottom:12px}
+.am-title{font-size:16px;margin:0 0 4px}
+.am-sub{font-size:12.5px;color:var(--ink2)}
+.am-pick{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--ink2)}
+.am-pick select{font:inherit;font-size:13px;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink);min-width:300px}
+.am-userbar{background:#eef6f1;border:1px solid #cfe3d6;border-radius:10px;padding:9px 14px;font-size:13.5px;margin-bottom:12px}
+.am-muted{color:var(--ink2);font-size:12px}
+.am-tag{background:#dff0e5;color:#2f6b45;border-radius:999px;padding:1px 8px;font-size:12px}
+.am-tag.off{background:var(--bg2);color:var(--ink2)}
+.am-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:14px}
+.am-stat{background:var(--bg2);border-radius:10px;padding:10px 14px}
+.am-stat .l{font-size:12px;color:var(--ink2)}
+.am-stat .v{font-size:22px;font-weight:700;margin:2px 0}
+.am-stat .v small{font-size:13px;font-weight:500;margin-left:2px}
+.am-grid{display:grid;grid-template-columns:minmax(260px,2.2fr) repeat(4,minmax(0,1fr));gap:6px;align-items:stretch}
+.am-colhead{font-size:12px;color:var(--ink2);padding:6px 8px;border-radius:8px}
+.am-colhead b{display:block;font-size:13.5px;color:var(--ink)}
+.am-colhead.me{background:#eef6f1}
+.am-cat{background:var(--bg2);border-radius:10px;padding:10px 12px}
+.am-cat b{font-size:14px}
+.am-cat span{font-size:12px;color:var(--ink2)}
+.am-cat.unreg{background:#fff4e0}
+.am-cat.unreg b{color:#7a5410}
+.am-chips{display:flex;flex-wrap:wrap;gap:4px;margin-top:8px}
+.am-chips .am-more-item{display:none}
+.am-cat.open .am-more-item,.am-chips.open .am-more-item{display:inline-flex}
+.am-chip{display:inline-flex;align-items:center;gap:4px;font-size:12px;padding:2px 9px;border-radius:999px;background:#fff;border:1px solid var(--line)}
+.am-chip small{color:var(--ink2);font-size:11px}
+.am-chip.edited{border-color:#e9b949}
+.am-chip.dim{opacity:.45}
+.am-vis{color:#2f6b45}
+.am-more{font:inherit;font-size:12px;border:1px dashed var(--line);background:transparent;border-radius:999px;padding:2px 9px;cursor:pointer;color:var(--ink2)}
+.am-cwrap{display:flex;border-radius:10px}
+.am-cwrap.me{outline:2px solid #9ccfb0;outline-offset:1px}
+.am-cell{flex:1;border-radius:10px;font-size:12.5px;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:8px;line-height:1.4}
+.am-cell small{font-size:11px;opacity:.85}
+.am-cell.ok{background:#e3f1e8;color:#2f6b45;font-weight:600}
+.am-cell.cond{background:#fdf1d8;color:#7a5410}
+.am-cell.no{border:1px dashed var(--line);color:var(--ink2)}
+.am-legend{display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:var(--ink2);margin-top:12px;align-items:center}
+.am-legend span{display:inline-flex;align-items:center;gap:6px}
+.am-sw{display:inline-block;width:14px;height:14px;border-radius:4px}
+.am-sw.ok{background:#e3f1e8}.am-sw.cond{background:#fdf1d8}.am-sw.no{border:1px dashed var(--line)}
+.am-chip-sw{display:inline-block;width:22px;height:12px;border-radius:999px;border:1px solid #e9b949;background:#fff}
+.am-empty{grid-column:1/-1;color:var(--ink2);font-size:13px;padding:14px}
+
+.dt-held{background:var(--wall);border:1px dashed var(--line);border-radius:12px;padding:10px 14px;margin:-12px 0 28px}
+.dt-held summary{cursor:pointer;font-size:13.5px}
+.dt-held summary span{color:var(--ink2);font-size:12.5px}
+.dt-held-row{display:flex;align-items:center;gap:12px;padding:8px 0;border-top:1px solid var(--line);margin-top:8px;flex-wrap:wrap}
+.dt-held-why{flex:1;font-size:12.5px;color:var(--ink2);min-width:160px}
+.dt-why{font-size:12.5px;color:var(--ink2);max-width:280px}
+.dt-act{font-size:12px;font-weight:600;padding:2px 8px;border-radius:999px;background:var(--bg2);white-space:nowrap}
+.dt-act-등록{background:#e3f1e8;color:#2f6b45}.dt-act-수정{background:#e6eef8;color:#2b5a8a}
+.dt-act-취소{background:#fbe6e4;color:#a33a32}.dt-act-보류{background:#fdf1d8;color:#7a5410}

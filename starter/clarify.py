@@ -24,6 +24,10 @@ meta 에 남는 값 (search.py)
 원인(clarify_code)은 감사 로그에만 남고 사용자 화면에는 드러나지 않는다.
 """
 
+import logging
+
+log = logging.getLogger(__name__)
+
 # 키워드처럼 뽑히지만 무엇을 찾는지는 알려 주지 않는 말 (요청 동사·지시어·막연한 명사)
 # BM25 불용어(starter/bm25.py)와 따로 둔다: 저쪽을 고치면 검색 점수가 바뀌기 때문
 VAGUE_WORDS = frozenset({                       # 재질문 판정에만 쓰는 목록
@@ -108,13 +112,17 @@ def pre_answer(meta, q_tokens=()):
     반환: (code, 문구) 또는 None.
     """
     if meta.get("too_vague"):                   # CLR-08 조건이 아예 없음
+        log.debug("검색 전 재질문: code=too_vague")
         return "too_vague", MESSAGES["too_vague"]   # 무엇을 찾는지 먼저 묻는다
     if meta.get("ask_region"):                  # CLR-01 지역 겹침 (기존 문구 사용)
+        log.debug("검색 전 재질문: code=ask_region")
         return "ask_region", f"어느 지역의 {meta['ask_region']}인가요? 시·도를 함께 알려 주세요."   # 기존 문구 그대로
     options = meta.get("ask_doc_type") or []    # CLR-10 문서 종류 후보 (동의어 사전이 채움)
     if len(options) > 1:                        # 후보가 2개 이상일 때만 되묻는다
+        log.debug("검색 전 재질문: code=ask_doc_type options=%d", len(options))
         return "ask_doc_type", MESSAGES["ask_doc_type"].format(options=" / ".join(options))   # 후보를 / 로 나열
     if meta.get("ask_person"):                  # CLR-02 동명 후보 → B 그룹 통일 응답 (후보 수 안 알림)
+        log.debug("검색 전 재질문: code=ask_person")
         return "ask_person", unified_message(q_tokens)
     return None                                 # 검색 전 재질문 없음
 
@@ -122,6 +130,7 @@ def pre_answer(meta, q_tokens=()):
 def no_result_message(meta, q_tokens=()):
     """결과 0건일 때 화면 문장 (CLR-03~06). 사람·식별자가 걸리면 원인과 관계없이 통일 응답."""
     reason = meta.get("empty_reason")           # search.py 가 남긴 원인 (감사 로그용)
+    log.debug("0건 원인: reason=%s group=%s", reason, "B" if is_person_group(reason, q_tokens) else "A")
     if is_person_group(reason, q_tokens):       # B 그룹
         return unified_message(q_tokens)        # 같은 문장 (+ 주소 안내)
     if reason == "role":                        # 토큰 없는 역할 질문 (예: 직원 VOC) → 사람과 무관
@@ -272,6 +281,7 @@ def merge_query(prev_masked, prev_tokens, cur_masked, cur_tokens, cur_terms, pre
         keep.append(w)                            # 나머지는 이어받는다
     merged = " ".join(keep + [cur_masked]).strip()   # 이전 조건 + 지금 조각
     tokens = sorted({t for t in prev_tokens if token_kind(t) not in replaced} | set(cur_tokens))   # 토큰도 같은 규칙
+    log.debug("보충 질문 합치기: prev_code=%s tokens=%d", prev_code, len(tokens))
     return merged, tokens
 
 

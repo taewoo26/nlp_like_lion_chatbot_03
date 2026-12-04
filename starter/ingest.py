@@ -38,6 +38,7 @@
 import argparse
 import hashlib
 import json
+import logging
 import os
 import time
 from pathlib import Path
@@ -48,6 +49,8 @@ from . import address, config, db, pii_pipeline
 from .embed import embed
 from .person_role_mapping import persons_by_chunk
 from .roles import load_rules
+
+log = logging.getLogger(__name__)
 
 MODEL_CHECK_ROWS = 3        # 모델 확인에 다시 임베딩해 볼 기존 청크 수
 MODEL_CHECK_MIN_COS = 0.999  # 같은 모델이면 1.0 에 가깝다 (배치 구성에 따른 미세한 오차만 허용)
@@ -62,7 +65,9 @@ def doc_regions(text, spans):
 def load_docs(path, limit=None):
     with open(path, encoding="utf-8") as f:
         docs = [json.loads(l) for l in f if l.strip()]
-    return docs[:limit] if limit else docs
+    result = docs[:limit] if limit else docs
+    log.info("문서 %d건 로드 완료 (파일=%s, limit=%s)", len(result), Path(path).name, limit)
+    return result
 
 
 def chunk(text, max_chars=600):
@@ -181,10 +186,12 @@ def verified_done(rag_cur, vault_cur, done):
 
 def check_embedding_model(rag_cur):
     """DB 에 모델 정보가 없으므로, 기존 청크 몇 개를 현재 설정으로 다시 임베딩해 저장된 벡터와 비교한다."""
+    log.info("임베딩 모델 검증 시작 (provider=%s, 비교 %d행)", config.EMBED_PROVIDER, MODEL_CHECK_ROWS)
     rag_cur.execute("SELECT masked_text, embedding FROM rag.chunks ORDER BY chunk_id LIMIT %s",
                     (MODEL_CHECK_ROWS,))
     rows = list(rag_cur.fetchall())
     if not rows:
+        log.info("임베딩 모델 검증 건너뜀: DB에 기존 청크 없음")
         return
     fresh = embed([pii_pipeline.embedding_text(t) for t, _ in rows])
     for (_, old), new in zip(rows, fresh):
@@ -195,6 +202,7 @@ def check_embedding_model(rag_cur):
             raise SystemExit(
                 f"DB 에 있는 임베딩이 현재 임베딩 설정({config.EMBED_PROVIDER})과 다릅니다 (cos={cos:.4f}). "
                 "서로 다른 벡터가 섞이지 않도록 멈춥니다. 임베딩 모델·설정을 바꿨다면 --reset 으로 전체 적재하세요.")
+    log.info("임베딩 모델 검증 통과")
 
 
 def detect_doc(d):
@@ -260,6 +268,7 @@ def make_pool(workers, a, region_on, role_on, rules):
     if workers <= 1:
         return None
     import multiprocessing
+    log.info("워커 풀 생성: %d개 프로세스 (spawn)", workers)
     return multiprocessing.get_context("spawn").Pool(
         workers, initializer=_init_worker,
         initargs=(a.max_chars, region_on, role_on, rules, a.source, pii_pipeline.current_key_version()))
@@ -280,6 +289,7 @@ def prepare(docs, a, region_on, role_on, rules, pool=None):
         counts[res["id"]] = len(res["rows"])
         pseudo.append(res["pseudo"])
         rows.extend(res["rows"])
+    log.debug("prepare 완료: 문서 %d건 → 청크 %d개, 토큰 %d종", len(docs), len(rows), len(mapping))
     return rows, mapping, pseudo, counts
 
 
@@ -305,6 +315,7 @@ def reset_and_ingest(docs, args, rules, pseudo_path):
         with db.reset_conn() as conn, conn.cursor() as cur:
             lock_resolution(cur)
             cur.execute("SET LOCAL lock_timeout = '10s'")
+            log.warning("전체 재적재: 5개 테이블 TRUNCATE 실행")
             cur.execute('''TRUNCATE TABLE rag.look_up, rag.chunks,
                            vault.person_info, vault.person_registry, vault.token_map''')
             cur.executemany(INSERT_SQL, [r | {'embedding': v} for r, v in zip(rows, vectors)])
@@ -313,12 +324,15 @@ def reset_and_ingest(docs, args, rules, pseudo_path):
         if pool is not None:
             pool.terminate()
             pool.join()
+            log.info("워커 풀 종료")
     write_pseudo(pseudo_path, pseudo)
-    print(f'전체 재적재 완료: 문서 {len(docs)}건, 청크 {len(rows)}개 (초기화와 적재를 함께 커밋)')
+    log.info("전체 재적재 완료: 문서 %d건, 청크 %d개 (초기화와 적재를 함께 커밋)", len(docs), len(rows))
 
 
 def _main():
     """적재를 실행하고 인자(args)를 돌려준다. 끝까지 성공했을 때만 값을 돌려준다."""
+    from .log import setup_logging
+    setup_logging()
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", default=str(config.DATA_DIR / "holdout_labeled.jsonl"))
     ap.add_argument("--reset", action="store_true",
@@ -341,10 +355,12 @@ def _main():
         raise SystemExit("--batch-size 는 1 이상이어야 합니다.")
     if a.workers < 1:
         raise SystemExit("--workers 는 1 이상이어야 합니다.")
+    log.info("적재 시작: data=%s, batch_size=%d, workers=%d, reset=%s, resume=%s",
+             Path(a.data).name, a.batch_size, a.workers, a.reset, a.resume)
 
     if pii_pipeline.IS_DEMO and config.EMBED_PROVIDER == "api":
-        print("⚠ 데모용 마스킹은 이름 등을 탐지하지 못해 원문 일부가 임베딩 API로 전송됩니다. "
-              "가상 데이터라 테스트는 가능하지만, 실제 과제에서는 반드시 여러분의 모듈로 교체하세요.")
+        log.warning("데모용 마스킹은 이름 등을 탐지하지 못해 원문 일부가 임베딩 API로 전송됩니다. "
+                    "가상 데이터라 테스트는 가능하지만, 실제 과제에서는 반드시 여러분의 모듈로 교체하세요.")
 
     docs = load_docs(a.data, a.limit)
     config.OUT_DIR.mkdir(exist_ok=True)
@@ -387,7 +403,7 @@ def _main():
         done = ckpt["done"]
     else:
         if ckpt_path.exists():
-            print(f"이전에 중단된 적재 기록이 있습니다 ({ckpt_path.name}). --resume 이 없으므로 처음부터 다시 처리합니다.")
+            log.info("이전에 중단된 적재 기록이 있습니다 (%s). --resume 이 없으므로 처음부터 다시 처리합니다.", ckpt_path.name)
         ckpt_path.unlink(missing_ok=True)
         part_path.unlink(missing_ok=True)
 
@@ -395,12 +411,12 @@ def _main():
         with db.rag_conn() as rag, rag.cursor() as rag_cur, db.vault_conn() as vault, vault.cursor() as vault_cur:
             checked = verified_done(rag_cur, vault_cur, done)
         if len(checked) < len(done):
-            print(f"체크포인트 문서 {len(done) - len(checked)}건이 DB에서 확인되지 않아 다시 처리합니다.")
+            log.info("체크포인트 문서 %d건이 DB에서 확인되지 않아 다시 처리합니다.", len(done) - len(checked))
         # pseudo(.part)를 체크포인트와 맞춘다: 확인된 문서 줄만 남기고, 줄이 없는 문서는 다시 처리한다
         kept = read_pseudo(part_path)
         done = {d: n for d, n in checked.items() if d in kept}
         write_pseudo(part_path, [kept[d] for d in done])
-        print(f"이어하기: 완료 확인 {len(done)}건 건너뜀, 남은 {len(docs) - len(done)}건 처리")
+        log.info("이어하기: 완료 확인 %d건 건너뜀, 남은 %d건 처리", len(done), len(docs) - len(done))
 
     size = (len(docs) or 1) if a.reset else a.batch_size   # --reset: 지금처럼 한 트랜잭션
     todo = [d for d in docs if d["id"] not in done]
@@ -430,25 +446,30 @@ def _main():
                             t_mask += time.perf_counter() - t0
 
                         t1 = time.perf_counter()
-                        # 임베딩에는 토큰을 라벨 이름으로 바꾼 사본만 넣는다 (DB에는 masked_text 그대로 저장)
                         vecs = embed([pii_pipeline.embedding_text(r["masked_text"]) for r in rows])
-                        t_embed += time.perf_counter() - t1
+                        dt_embed = time.perf_counter() - t1
+                        t_embed += dt_embed
 
+                        t2 = time.perf_counter()
                         rag_cur.executemany(INSERT_SQL, [r | {"embedding": v} for r, v in zip(rows, vecs)])
                         save_mappings(vault_cur, mapping)
                         vault.commit()       # 1) vault 먼저
                         rag.commit()         # 2) 그다음 rag
+                        dt_db = time.perf_counter() - t2
                         append_pseudo(part_path, pseudo)                                      # 3) pseudo 줄
                         done.update(counts)
                         write_json_atomic(ckpt_path, {"settings": settings, "done": done})   # 4) 완료 기록
                         n_chunks += len(rows)
                         tokens_seen |= mapping.keys()
                         n_batches += 1
-                        print(f"  배치 {n_batches}/{len(batches)} 저장: 문서 {len(done)}/{len(docs)}", flush=True)
+                        log.info("배치 %d/%d 저장: 문서 %d/%d, 청크 %d개, 임베딩 %.0fms, DB %.0fms",
+                                 n_batches, len(batches), len(done), len(docs),
+                                 len(rows), dt_embed * 1000, dt_db * 1000)
     finally:
         if pool is not None:
             pool.terminate()     # 정상 종료·오류·Ctrl+C 모두 워커를 남기지 않는다
             pool.join()
+            log.info("워커 풀 종료")
 
     # 전체 완료: pseudo 를 입력 문서 순서대로 정리해 원래 이름으로 바꾸고 체크포인트를 지운다
     rows_by_id = read_pseudo(part_path)
@@ -460,11 +481,12 @@ def _main():
     ckpt_path.unlink(missing_ok=True)
 
     n = len(docs)
-    print(f"문서 {n}건 (이번 실행 처리 {len(todo)}건, 배치 {n_batches}개) → 청크 {n_chunks}개, 토큰 {len(tokens_seen)}종 적재")
+    log.info("적재 완료: 문서 %d건 (이번 처리 %d건, 배치 %d개) → 청크 %d개, 토큰 %d종",
+             n, len(todo), n_batches, n_chunks, len(tokens_seen))
     if todo:
-        print(f"탐지+가명처리 {t_mask * 1000 / len(todo):.1f} ms/문서 (워커 {a.workers}개), "
-              f"임베딩 {t_embed * 1000 / len(todo):.1f} ms/문서 ({config.EMBED_PROVIDER})")
-    print(f"가명처리 결과: {pseudo_path}")
+        log.info("성능: 탐지+가명처리 %.1f ms/문서 (워커 %d개), 임베딩 %.1f ms/문서 (%s)",
+                 t_mask * 1000 / len(todo), a.workers, t_embed * 1000 / len(todo), config.EMBED_PROVIDER)
+    log.info("가명처리 결과: %s", pseudo_path)
     return a
 
 

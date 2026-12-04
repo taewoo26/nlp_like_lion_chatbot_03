@@ -26,12 +26,15 @@ answer() 결과의 recheck: {"action", "labels", "detector"} (audit.query_log.re
 answer() 결과의 docs[*].snippet: 화면·API 로 내보낼 문서 조각(앞 180자, 재검사를 거침). masked_text(전체)는 내보내지 않는다.
 """
 import argparse
+import logging
 import re
 import time
 
 import requests
 
 from . import clarify, config, recheck
+
+log = logging.getLogger(__name__)
 from .bm25 import extract_terms
 from .search import mask_query, search, tag_masked
 
@@ -187,7 +190,7 @@ def _post_llm(payload, retries=5):
         r = requests.post(url, headers=headers, json=payload, timeout=120)
         if r.status_code in (429, 500, 502, 503, 504) and attempt < retries:
             wait = min(2 ** (attempt + 1), 60)
-            print(f"  LLM API {r.status_code} → {wait}초 후 재시도 ({attempt + 1}/{retries})", flush=True)
+            log.warning("LLM API %d → %d초 후 재시도 (%d/%d)", r.status_code, wait, attempt + 1, retries)
             time.sleep(wait)
             continue
         r.raise_for_status()
@@ -219,7 +222,7 @@ def _expand_query(masked_q):
         payload.update(_llm_options())
         r = _post_llm(payload, retries=1)
         expanded = r.json()["choices"][0]["message"]["content"].strip().splitlines()[0].strip()
-        print(f"  쿼리 확장: {masked_q!r} → {expanded!r}", flush=True)
+        log.debug("쿼리 확장: %r → %r", masked_q, expanded)
         return expanded or masked_q
     except Exception:
         return masked_q
@@ -245,6 +248,7 @@ def _answer_with_key(query, k, context, scope, history, lease):
     import psycopg
     from . import db, pii_pipeline
     version = None
+    log.info("답변 처리 시작: scope=%s", "제한" if scope is not None else "전체")
     try:
         with db.search_conn() as conn:
             conn.rollback()                                   # 접속 때 연 트랜잭션을 닫아야 격리 수준을 바꿀 수 있다
@@ -254,6 +258,7 @@ def _answer_with_key(query, k, context, scope, history, lease):
             lease.set(version)                                # 이 번호의 키를 답변 끝까지 쓴다 (마무리가 기다림)
             rotated = bool(context) and (context.get("key_version") or 1) != version
             if rotated:
+                log.info("키 교체 감지: version=%d → context/history 무효화", version)
                 context = None
                 history = None                                # 이전 대화에도 옛 토큰이 들어 있다
             kw = {"context": context} if context else {}
@@ -274,6 +279,8 @@ def _answer_with_key(query, k, context, scope, history, lease):
                             docs, meta = docs2, meta2
                             meta["expanded"] = True
                             expanded_query = expanded
+            log.debug("검색 완료: 문서 %d건, expanded=%s, key_version=%d",
+                      len(docs), bool(meta.get("expanded")), version)
             conn.commit()                                     # 읽기만 했으므로 스냅숏만 닫는다
     except Exception as exc:
         exc.key_version = version                             # 감사 로그 (service/audit.py)
@@ -319,6 +326,7 @@ def _answer(masked_q, q_tokens, docs, meta, history=None):
         token_note += ("\n(시스템 확인) 질문의 지역 조건은 검색 단계에서 이미 확인했고, 그 지역 문서만 드렸습니다. "
                        "문서의 주소는 <ADDRESS_…> 토큰으로 가려져 있으니 지역은 다시 따지지 말고 나머지 질문에 답하세요.")
     if not docs:
+        log.debug("결과 없음: clarify_code=%s", meta.get("empty_reason"))
         result['answer'] = clarify.no_result_message(meta, q_tokens)   # 사람·식별자가 걸리면 통일 응답, 아니면 원인별 문구
         result["clarify_code"] = meta.get("empty_reason")     # CLR-03~06 원인은 감사 로그에만 (없으면 None)
         if result["clarify_code"] is None and clarify.is_person_group(None, q_tokens):   # 토큰 질문의 원인 불명 0건도
@@ -326,6 +334,7 @@ def _answer(masked_q, q_tokens, docs, meta, history=None):
         result["state"] = "no_result"              # state 는 그대로 no_result (원인은 clarify_code 로 구분)
         return result
     if meta.get("keyword_miss"):                   # CLR-07 질문 단어가 문서 어디에도 없음 → 엉뚱한 문서로 답하지 않는다
+        log.debug("키워드 불일치: 문서에 질문 키워드 없음 (CLR-07)")
         result["answer"] = clarify.MESSAGES["keyword"]        # 문서에 쓰는 이름으로 다시 물어 달라고 안내
         result["clarify_code"] = "keyword"                    # CLR-07
         result["docs"] = []                                   # 관련 없는 문서는 보여 주지 않는다
@@ -333,6 +342,8 @@ def _answer(masked_q, q_tokens, docs, meta, history=None):
         return result
     if not config.LLM_API_KEY:
         return _rechecked(result, "search_only")
+    log.info("LLM 호출: model=%s, 문서 %d건, history %d턴",
+             config.LLM_MODEL, len(docs), len(history or []))
     history_msgs = []
     for h in (history or [])[-2:]:
         if h.get("query") and h.get("answer"):
@@ -359,7 +370,7 @@ def _answer(masked_q, q_tokens, docs, meta, history=None):
     result["answer"] = clean(r)
     stray = _stray_tokens(result["answer"], known)   # 지어낸 토큰 검사 (출력 재검사가 넣는 진짜 토큰과 섞이지 않게 재검사보다 먼저)
     if stray:                                      # 걸린 답변만 한 번 고쳐 쓰게 한다 (같은 질문을 다시 보내면 temperature 0 이라 같은 답이 나온다)
-        print(f"  지어낸 토큰 {len(stray)}개 → 고쳐 쓰기 요청", flush=True)
+        log.warning("지어낸 토큰 %d개 → 고쳐 쓰기 요청", len(stray))
         payload["messages"] = payload["messages"] + [
             {"role": "assistant", "content": result["answer"]},
             {"role": "user", "content": f"답변의 {', '.join(stray)} 는 질문과 문서에 없는 토큰입니다. "
@@ -370,6 +381,8 @@ def _answer(masked_q, q_tokens, docs, meta, history=None):
     result["answer"], result["suggestions"] = _extract_suggestions(result["answer"])
     first = re.split(r"(?<=[.?!])\s|\n", result["answer"].strip(), maxsplit=1)[0]   # 답변의 첫 문장만 잘라 냄 (마침표·물음표·느낌표 뒤 공백 또는 줄바꿈 기준)
     withheld = any(w in first for w in WITHHELD_WORDS)                             # 첫 문장이 거절일 때만 보류로 봄 (뒤에 붙은 '다만 ~확인되지 않'은 무시)
+    if withheld:
+        log.debug("답변 보류 판정: 첫 문장에 거절 표현 포함")
     result = _rechecked(result, "withheld" if withheld else "answered")
     blocked = (result["recheck"] or {}).get("action") == "blocked"   # 출력 재검사로 막힌 경우는 재질문 대상이 아님
     if withheld and not blocked:                   # CLR-09 문서는 찾았지만 요청한 정보가 없음
@@ -390,6 +403,8 @@ def _rechecked(result, state, check_answer=True):
     recheck.default_snippets(result)              # 재검사를 끈 경우에도 화면용 조각(snippet)은 항상 만든다
     blocked = result["recheck"] is not None and result["recheck"]["action"] == "blocked"
     result["state"] = "withheld" if blocked else state
+    log.debug("재검사: action=%s, blocked=%s", (result["recheck"] or {}).get("action"), blocked)
+    log.info("답변 완료: state=%s", result["state"])
     return result
 
 

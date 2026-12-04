@@ -43,9 +43,12 @@
 
 """
 import argparse
+import logging
 import re
 
 from . import address, clarify, config, db, pii_pipeline
+
+log = logging.getLogger(__name__)
 from .bm25 import bm25_scores, extract_terms, has_keywords
 from .embed import embed
 from .roles import load_rules, query_name_roles, query_roles
@@ -61,6 +64,7 @@ def mask_query(query, with_records=False):
     # with_records=True: 인물 사전 조회에 쓸 이름 정규화 값(records)도 돌려준다 (DB 로는 HMAC 만 보냄)
     masked, records = pii_pipeline.pseudonymize(query, pii_pipeline.detect(query), strict=False)
     tokens = sorted({r["token"] for r in records})
+    log.debug("질의 마스킹: 토큰 %d개, 레코드 %d개", len(tokens), len(records))
     return (masked, tokens, records) if with_records else (masked, tokens)
 
 
@@ -103,6 +107,7 @@ def rescue_product_names(masked_q, q_tokens, q_records, conn=None):
     hits = [c for c in cands if c[2] in known]                    # 가릴 것
     if not hits:                                                  # 모두 상품명이면
         return masked_q, q_tokens, q_records                      # 그대로
+    log.debug("상품명 이름 되살리기: %d개", len(hits))
     for s, e, token in sorted(hits, reverse=True):                # 뒤에서부터 바꿔야 앞 위치가 안 밀림
         masked_q = masked_q[:s] + token + masked_q[e:]            # 이름 → 사람 토큰
     new = [t for _, _, t in hits if t not in q_tokens]            # 새로 생긴 토큰
@@ -205,6 +210,8 @@ def person_candidates(cur, records, roles=(), meta=None, scope=None, groups=None
                 else:
                     meta.setdefault('person_split', []).append(token)
         out[token] = sorted({row[1] for row in rows})
+    if out:
+        log.debug("인물 후보: %s", {t: len(c) for t, c in out.items()})
     return out
 
 
@@ -272,6 +279,8 @@ def search(query, k=10, conn=None, with_meta=False, reg_id=None, context=None, s
     """scope: 열람 가능한 doc_id 목록 (service/app.py 가 rag.doc_meta 와 정책으로 계산). None 이면 제한 없음.
     context: 직전 재질문 {'masked_query', 'query_tokens', 'clarify_code'} (service/app.py 가 감사 로그에서 꺼냄).
     지금 질문이 조각(번호만·지역만·역할만)이면 직전 질문과 합쳐서 검색한다 (starter/clarify.py merge_query)."""
+    log.info("검색 시작: mode=%s, dict=%s, scope=%s",
+             _mode(), config.meta_on("PERSON_DICT"), "제한" if scope is not None else "전체")
     dict_on = config.meta_on("PERSON_DICT")
     if reg_id and not dict_on:
         raise ValueError("reg_id 검색은 PERSON_DICT=on에서 사용하세요.")
@@ -289,6 +298,7 @@ def search(query, k=10, conn=None, with_meta=False, reg_id=None, context=None, s
         merged = clarify.merge_query(context["masked_query"], context.get("query_tokens") or [],
                                      masked_q, q_tokens, extract_terms(masked_q), context.get("clarify_code"))
     if merged:                                                        # 조각이라 합쳤으면
+        log.debug("이어받기 적용: 직전 질문과 합침")
         masked_q, q_tokens = merged                                   # 합친 가명 질문·토큰으로 검색
         q_records = ([{"token": t, "label": clarify.token_kind(t)} for t in q_tokens]
                      if dict_on else [])                              # 인물 후보 조회에는 토큰·종류만 쓰인다
@@ -348,6 +358,7 @@ def _search_masked(query, k, conn, with_meta, dict_on, masked_q, q_tokens, q_rec
                 wanted = (query_name_roles(masked_q, person_tokens[0], rules) if person_tokens
                           else query_roles(query, rules))
             meta["roles"] = sorted(wanted)
+            log.debug("검색 조건: 지역=%s, 역할=%s", regions or "없음", sorted(wanted) or "없음")
             candidate_roles = {role for role, group in groups.items()
                                if role in wanted or (group and group != 'unknown' and group in {groups.get(w) for w in wanted})}
             selected_chunks = None
@@ -416,6 +427,7 @@ def _search_masked(query, k, conn, with_meta, dict_on, masked_q, q_tokens, q_rec
             params.append(pool)
             cur.execute(sql, tuple(params))
             hits = cur.fetchall()
+            log.debug("DB 조회: hit %d건 (pool=%d)", len(hits), pool)
             if not hits and (token_where or regions):   # 조건 때문에 0건이면 어느 조건 때문인지 가린다 (0건일 때만 실행)
                 meta["empty_reason"] = _filter_reason(cur, token_where, token_params, regions,
                                                       scope_where, scope_params)   # CLR-05 / CLR-06
@@ -446,6 +458,7 @@ def _search_masked(query, k, conn, with_meta, dict_on, masked_q, q_tokens, q_rec
                 meta["keyword_miss"] = _keyword_miss(q_terms, docs[:k])   # CLR-07 문서 어디에도 질문 키워드가 없음
             docs = _apply_threshold(_apply_bm25(masked_q, docs[:k]))
             _expand_docs(cur, docs)                         # 순위가 정해진 뒤 LLM 입력을 문서 전체로 넓힌다 (DB 는 읽기만)
+            log.info("검색 완료: 결과 %d건, empty_reason=%s", len(docs), meta.get("empty_reason") or "없음")
             return (masked_q, q_tokens, docs, meta) if with_meta else (masked_q, q_tokens, docs)
     finally:
         if own:
@@ -483,6 +496,7 @@ def _expand_docs(cur, docs):
     문서가 DOC_CONTEXT_CHARS(기본 2000자)보다 길면 _pick_chunks 로 일부만 넣는다 (LLM 비용·상관없는 내용 제한)."""
     if not docs:
         return docs
+    log.debug("문서 확장: %d건", len(docs))
     cur.execute("SELECT doc_id, chunk_id, masked_text, tokens FROM rag.chunks "
                 "WHERE doc_id = ANY(%s) ORDER BY doc_id, chunk_idx", ([d["doc_id"] for d in docs],))
     by_doc = {}
@@ -561,6 +575,7 @@ def _narrow_candidates(cur, candidates, q_tokens, regions, roles, meta, scope=No
             still = True                            # 0명이거나 여전히 여러 명 → 되묻기 유지
         # 되묻기 판정이 아닌 이름(person_split)은 좁히지 못해도 그대로 답한다 (후보도 그대로)
     meta["ask_person"] = still                      # 모두 한 명으로 좁혀졌으면 되묻지 않는다
+    log.debug("후보 좁히기: ask_person=%s", still)
 
 
 def _name_reason(cur, tokens, roles, scope=None):
@@ -645,6 +660,7 @@ def _apply_bm25(masked_q, docs):
     scores = bm25_scores(q_terms, docs)
     max_bm25 = max(scores.values()) if scores else 0
     if max_bm25 > 0:
+        log.debug("BM25 가산 적용: weight=%.2f, max_bm25=%.3f", weight, max_bm25)
         for d in docs:
             d["bm25"] = scores.get(d["doc_id"], 0)
             d["score"] = d["score"] + weight * d["bm25"] / max_bm25
@@ -708,7 +724,9 @@ def _search_boost(cur, vec, q_tokens, k, scope=None):
         if doc_id not in best or score > best[doc_id]["score"]:
             best[doc_id] = {"doc_id": doc_id, "chunk_id": chunk_id, "masked_text": text,
                             "tokens": tokens, "score": score}
-    return sorted(best.values(), key=lambda d: -d["score"])[:k]
+    result = sorted(best.values(), key=lambda d: -d["score"])[:k]
+    log.debug("boost 검색: 후보 %d건 → 상위 %d건", len(best), len(result))
+    return result
 
 
 def main():
