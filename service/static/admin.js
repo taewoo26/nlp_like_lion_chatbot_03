@@ -43,7 +43,10 @@ function showPage(id){
   if(id === "dashboard"){ applyNums(); loadStats(); }
   if(id === "docs") loadDocs(1);
   if(id === "tokens") searchTokens(1);
-  if(id === "logs") loadQueryLogs(1);
+  if(id === "logs"){                                                         // 다시 들어오면 선택돼 있던 로그 탭을 새로 불러온다
+    const tab = document.querySelector("#page-logs .log-tab.active");
+    if(tab) tab.click(); else loadQueryLogs(1);
+  }
   if(id === "users") loadUsers(1);
   if(id === "feedback") loadFeedback(1);
   if(id === "detection-review") loadDetectionReview(1);
@@ -245,7 +248,7 @@ async function loadDocDetail(docId, btn){
     detailTr.querySelector("td").innerHTML = `
       <div class="doc-detail" data-wm="" style="margin:0;border-radius:0;border:none;border-top:2px solid var(--cap)">
         <div class="doc-detail-header">
-          <h3>문서 상세 · ${d.doc_id} ${d.doc_type}</h3>
+          <h3>문서 상세 · ${esc(d.doc_id)} ${esc(d.doc_type)}</h3>
           <div style="display:flex;align-items:center;gap:12px">
             ${modeLabel}
             <div class="token-badges">${badges}</div>
@@ -308,21 +311,33 @@ function setRestoreModeUI(on){                                            // 버
   _restoreMode = on;
   const btn = document.getElementById("restoreModeBtn");
   btn.classList.toggle("active", on);
-  btn.textContent = on ? "🔒 복원 모드 ON" : "🔓 원문 복원";
+  btn.textContent = on ? "🔒 원문 보기 ON" : "🔓 원문 보기";
+}
+
+function refreshCurrentPage(){                                            // 원문 보기를 켜고 끈 뒤 지금 화면의 목록을 다시 불러온다
+  closeDocDetail();
+  const cur = document.querySelector(".page-section.active");
+  if(!cur) return;
+  const id = cur.id.replace(/^page-/, "");
+  if(id !== "tokens"){ showPage(id); return; }
+  const name = (document.querySelector("#page-tokens .log-tab.active") || {}).textContent || "";
+  const key = name.includes("인물 사전") ? "person" : name.includes("인물 검수") ? "review"
+            : name.includes("인물 정리") ? "desk" : name.includes("정리 기록") ? "history" : "search";
+  switchTokenTab((key === "desk" || key === "history") && !_restoreMode ? "search" : key);   // 꺼지면 원문 전용 탭에서 나온다
 }
 
 function toggleRestoreMode(){
   if(_restoreMode){
-    fetch("/api/reveal-off", {method: "POST"}).catch(() => {});              // 서버 상태도 끈다
+    fetch("/api/reveal-off", {method: "POST"}).catch(() => {})              // 서버 상태도 끈다
+      .finally(() => refreshCurrentPage());                                 // 끈 뒤 다시 불러와 원문을 가린다
     setRestoreModeUI(false);
-    closeDocDetail();
     return;
   }
   openSecurityModal(
-    "원문 복원 모드를 켭니다. 이후 문서 상세 보기에서 토큰이 원문으로 표시되며, 모든 복원이 사유와 함께 감사 로그에 기록됩니다.",
+    "원문 보기를 켭니다. 관리실 모든 화면(문서 상세·토큰·인물·탐지 검수)에서 원문이 보이고, 문서 상세의 복원은 사유와 함께 감사 로그에 기록됩니다.",
     () => {
       setRestoreModeUI(true);
-      closeDocDetail();
+      refreshCurrentPage();                                                 // 가려져 있던 목록을 원문으로 다시 불러온다
     },
     null,
     {restore: true}
@@ -350,7 +365,7 @@ async function restoreDetailTokens(docId, tokenSet){
     for(const [token, orig] of Object.entries(map)){
       const escaped = token.replace(/[<>]/g, c => c === "<" ? "&lt;" : "&gt;");
       const spanRe = new RegExp(`<span class="tok [^"]*">${escaped.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')}</span>`, "g");
-      html = html.replace(spanRe, `<span class="restored-text" title="${escaped}">${orig}</span>`);
+      html = html.replace(spanRe, () => `<span class="restored-text" title="${escaped}">${esc(orig)}</span>`);   // 원문은 이스케이프 (함수로 넘겨 $ 치환 방지)
     }
     body.innerHTML = html;
     applyWatermark();
@@ -1078,7 +1093,7 @@ async function loadRestoreLogs(page){
     }
     data.items.forEach(r => {
       const tr = document.createElement("tr");
-      tr.innerHTML = `<td style="white-space:nowrap;font-size:12.5px">${fmtTime(r.created_at)}</td><td>${esc(r.user_id)}</td><td>Lv${r.level}</td><td style="font-family:monospace;font-size:12.5px">${esc(r.token)}</td><td>${esc(r.label)}</td><td>${esc(r.mode)}</td><td style="font-size:12.5px">${esc(r.reason || "-")}</td><td>${esc(r.doc_id || "-")}</td><td style="font-size:12px;color:var(--ink2)">${esc(r.request_id)}</td>`;
+      tr.innerHTML = `<td style="white-space:nowrap;font-size:12.5px">${fmtTime(r.created_at)}</td><td>${esc(r.user_id)}</td><td>Lv${r.level}</td><td style="font-family:monospace;font-size:12.5px">${esc(r.token || "-")}</td><td>${esc(r.label || "-")}</td><td>${r.mode === "reveal" ? "원문 보기 켜기" : esc(r.mode)}</td><td style="font-size:12.5px">${esc(r.reason || "-")}</td><td>${esc(r.doc_id || "-")}</td><td style="font-size:12px;color:var(--ink2)">${esc(r.request_id)}</td>`;
       tbody.appendChild(tr);
     });
     renderLogPagination("restoreLogPagination", data.total, data.page, data.size, "loadRestoreLogs");
@@ -1193,7 +1208,11 @@ function deskPerson(p){                                                         
 function deskVal(t){ return _deskRaw[t] ? esc(_deskRaw[t]) : `<span class="missing">${esc(DESK_LABEL[deskLabel(t)]||deskLabel(t))} (가림)</span>`; }
 
 function openDesk(){
-  if(_restoreMode){ loadDeskNames(); return; }                                   // 이미 복원 모드면 바로
+  if(_restoreMode){                                                              // 이미 원문 보기가 켜져 있으면 바로
+    if(!_deskCur) document.getElementById("deskRight").innerHTML =               // 꺼져 있을 때 그린 인증 안내가 남아 있으면 지운다
+      '<div class="desk-empty">왼쪽에서 이름을 고르세요. 후보별 식별자와 관련 문서가 여기에 모여요.</div>';
+    loadDeskNames(); return;
+  }
   document.getElementById("deskNames").innerHTML = "";
   document.getElementById("deskRight").innerHTML =
     '<div class="desk-empty">이 화면은 2차 인증 후에 열려요. <button class="btn-primary" onclick="openDesk()">비밀번호 입력</button></div>';
@@ -2374,7 +2393,7 @@ function toggleUserActive(userId, active, btn){
     if(user.is_admin){ document.getElementById("navDocTypes").hidden = false; IS_PRIVACY_ADMIN = true; loadDocTypeAlert(); }   // 문서 종류 관리도 개인정보 담당자만
     applyWatermark();
     DojangSession.start(me.session_remaining, {timerEl: document.getElementById("timer"), pillEl: document.getElementById("timerPill"), extendBtn: document.getElementById("extendBtn")});   // 서버 기준 남은 시간
-    if(me.reveal && me.reveal.mode === "full" && me.reveal.reason) setRestoreModeUI(true);   // 새로고침 전에 켠 복원 모드가 남아 있으면 그대로
+    if(me.reveal && me.reveal.mode === "full" && me.reveal.reason && me.reveal.logged) setRestoreModeUI(true);   // 관리실에서 켠(기록이 남은) 원문 보기만 이어서 켠다
   } catch(e){ showAdminToast("사용자 정보를 불러오지 못했어요.", "fail"); }
 })();
 

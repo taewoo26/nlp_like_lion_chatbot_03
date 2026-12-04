@@ -3,9 +3,12 @@
 라벨별 모드: 'union' 둘 다 사용(겹치면 규칙 우선) / 'rule' 규칙만 / 'model' 모델만
 정책은 dev에서 정하고, test는 확인에만 써요.
 """
+import logging
 import re
 
 from detection.base import BaseDetector
+
+log = logging.getLogger(__name__)
 from detection.rule.kiwi_filter import _get_kiwi
 from detection.rule.names import SURNAMES, has_strong_cue
 from detection.validation import check_spans
@@ -95,6 +98,7 @@ def merge_spans(rule_spans, model_spans, modes):
 
 
 def _build_model(name):
+    log.info("탐지 모델 로딩: %s", name)
     if name == 'koelectra':
         from detection.token_cls.koelectra import KoElectraDetector
         return KoElectraDetector()
@@ -125,24 +129,33 @@ class ComboDetector(BaseDetector):
             from detection.token_cls.veil import VeilDetector
             self.model2 = VeilDetector()
         self.name = f'{model_name}_kiwi' + ('' if policy == 'union' else f'_{policy}')
+        log.info("ComboDetector 초기화 완료: %s (policy=%s)", self.name, policy)
 
     def detect(self, text):
         rule_spans = self.rule.detect(text)
         model_spans = self.model.detect(text)
         if self.policy == 'split_v2':
-            return check_spans(text, self._detect_v2(text, rule_spans, model_spans))
+            result = check_spans(text, self._detect_v2(text, rule_spans, model_spans))
+            log.debug("탐지(%s): 규칙 %d, 모델 %d → 최종 %d", self.policy, len(rule_spans), len(model_spans), len(result))
+            return result
         if self.policy in ('union', 'split'):
             model_spans = drop_contextual_non_names(text, model_spans, rule_spans)
             merged = merge_spans(rule_spans, model_spans, self.modes)
-            return check_spans(text, drop_surname_title(text, merged))
+            result = check_spans(text, drop_surname_title(text, merged))
+            log.debug("탐지(%s): 규칙 %d, 모델 %d → 최종 %d", self.policy, len(rule_spans), len(model_spans), len(result))
+            return result
         if self.policy == 'split_v3':
-            return check_spans(text, self._detect_v3(text, rule_spans, model_spans, self._veil(text, model_spans)))
+            result = check_spans(text, self._detect_v3(text, rule_spans, model_spans, self._veil(text, model_spans)))
+            log.debug("탐지(%s): 규칙 %d, 모델 %d → 최종 %d", self.policy, len(rule_spans), len(model_spans), len(result))
+            return result
         if self.modes is POLICIES['split_clean']:
             model_spans = filter_model_names(text, model_spans, rule_spans)
         merged = merge_spans(rule_spans, model_spans, self.modes)
         if self.modes is POLICIES['split_clean']:
             merged = clean(text, merged)
-        return check_spans(text, merged)
+        result = check_spans(text, merged)
+        log.debug("탐지(%s): 규칙 %d, 모델 %d → 최종 %d", self.policy, len(rule_spans), len(model_spans), len(result))
+        return result
 
     def _detect_v2(self, text, rule_spans, model_spans):
         rule_spans = v2.merge_extra(rule_spans, v2.extra_spans(text))     # ① 번호·주소·항목명 뒤 이름 보강
@@ -175,10 +188,14 @@ class ComboDetector(BaseDetector):
         """Veil은 필요한 줄에만 실행 (VEIL_FULL=1 이면 예전처럼 문서 전체)."""
         import os
         from detection.base import Span
-        if os.environ.get('VEIL_FULL'):
-            return self.model2.detect(text)
+        full = bool(os.environ.get('VEIL_FULL'))
+        if full:
+            out = self.model2.detect(text)
+            log.debug("Veil 실행(full): %d건", len(out))
+            return out
         out = []
         for s, e in v2.veil_chunks(text, k_raw):
             for sp in self.model2.detect(text[s:e]):
                 out.append(Span(sp.start + s, sp.end + s, sp.label, text[sp.start + s:sp.end + s]))
+        log.debug("Veil 실행(partial): %d건", len(out))
         return out

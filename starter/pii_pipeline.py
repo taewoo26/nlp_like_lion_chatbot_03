@@ -55,14 +55,18 @@ v5 추가
 import contextvars
 import hashlib
 import hmac
+import logging
 import os
 import re
 import threading
+import time
 import unicodedata
 from contextlib import contextmanager
 from functools import lru_cache
 
 from . import config
+
+log = logging.getLogger(__name__)
 from .address import REGION_WORDS, SIDO, normalize_address, region_bounds
 from .email_normalization import normalize_email
 
@@ -83,13 +87,21 @@ _WIDTH_MAP[0x3000] = " "
 @lru_cache(maxsize=1)
 def _detector():
     """모델 로딩이 오래 걸리므로 처음 한 번만 만든다."""
+    log.info("탐지 모델 로딩 시작 (koelectra_post + split_v3)")
+    t0 = time.perf_counter()
     from detection.combo import ComboDetector
-    return ComboDetector("koelectra_post", "split_v3")
+    det = ComboDetector("koelectra_post", "split_v3")
+    log.info("탐지 모델 로딩 완료: %.1fs", time.perf_counter() - t0)
+    return det
 
 
 def detect(text):
     spans = [{"label": s.label, "start": s.start, "end": s.end} for s in _detector().detect(text)]
-    return drop_region_names(text, spans)
+    before = len(spans)
+    result = drop_region_names(text, spans)
+    dropped = before - len(result)
+    log.debug("탐지 완료: span %d개, 지역명 오탐 제거 %d개", before, dropped)
+    return result
 
 
 def drop_region_names(text, spans):
@@ -210,11 +222,19 @@ def _env_file_value(name):
     return value
 
 
+_key_warned = set()
+
+
 def key_for(version):
     """버전 번호의 키(bytes). 없으면 RuntimeError (그 번호의 키를 이 프로세스가 갖고 있지 않음)."""
     version = int(version)
     name = f"HMAC_KEY_V{version}"
-    raw = config.env(name) or _env_file_value(name)
+    raw = config.env(name)
+    if not raw:
+        if name not in _key_warned:
+            _key_warned.add(name)
+            log.warning("환경변수 %s 없음 → 키 파일에서 재로드 시도", name)
+        raw = _env_file_value(name)
     if not raw and version == int(config.env("HMAC_KEY_VERSION") or 1):
         raw = config.HMAC_KEY
     if not raw or not raw.strip():
@@ -231,11 +251,13 @@ def current_key_version():
 def use_key(version):
     """with 블록 안에서만 version 번 키로 토큰을 만든다 (요청 하나 단위, chat.answer)."""
     key_for(version)                                   # 키가 없으면 여기서 바로 실패
+    log.debug("use_key 진입: version=%d", int(version))
     token = _KEY_VERSION.set(int(version))
     try:
         yield
     finally:
         _KEY_VERSION.reset(token)
+        log.debug("use_key 종료: version=%d", int(version))
 
 
 class KeyLease:
@@ -279,6 +301,7 @@ def activate_key(version):
     """이 프로세스(적재 CLI·워커)의 남은 작업 전체를 version 번 키로 한다."""
     key_for(version)
     _KEY_VERSION.set(int(version))
+    log.info("HMAC 키 활성화: version=%d", int(version))
 
 
 def forget_keys(versions):
@@ -358,6 +381,8 @@ def _link_given_names(text, ordered):
                  and (len(full) - len(short) == 1 or (full[:2] in _SURNAME2 and len(full) - len(short) == 2))}
         if len(cands) == 1:
             links[i] = cands.pop()
+    if links:
+        log.debug("이름 연결: %d쌍", len(links))
     return links
 
 
@@ -404,7 +429,12 @@ def pseudonymize(text, spans, strict=True):
             record["alias_token"] = alias
         records.append(record)
     out.append(text[last:])
-    return "".join(out), records
+    masked = "".join(out)
+    n_deleted = sum(1 for s in ordered if s["label"] in DELETE_LABELS)
+    n_unsupported = masked.count(UNSUPPORTED_MARK)
+    log.debug("가명처리 완료: 토큰 %d개, 삭제 %d개, 미지원마크 %d개, strict=%s",
+              len(records), n_deleted, n_unsupported, strict)
+    return masked, records
 
 
 def _validate_spans(text, spans):

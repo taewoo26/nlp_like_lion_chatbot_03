@@ -81,8 +81,8 @@ class _CancelBody(BaseModel):
     note: str = Field(min_length=1, max_length=300)          # 취소·되돌리는 이유
 
 
-HOLD_SQL_MISSING = ("보류 기능용 표가 없습니다. infra/init/11_doc_type_hold.sql 을 한 번 실행해 주세요 "
-                    "(docker exec pii_rag_db psql -U <관리자> -d <DB> -f /docker-entrypoint-initdb.d/11_doc_type_hold.sql).")
+HOLD_SQL_MISSING = ("보류 기능용 표가 없습니다. infra/init/12_doc_type_hold.sql 을 한 번 실행해 주세요 "
+                    "(docker exec pii_rag_db psql -U <관리자> -d <DB> -f /docker-entrypoint-initdb.d/12_doc_type_hold.sql).")
 
 
 def _held(cur) -> dict:

@@ -50,6 +50,8 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+log = logging.getLogger(__name__)
+
 import psycopg
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
@@ -60,6 +62,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from policy.access_policy import load_policy
 from service import audit, auth
 from starter import clarify, chat, config, db, pii_pipeline
+from starter.log import setup_logging, set_request_id, rid_filter
 
 STATIC = Path(__file__).with_name("static")
 UI_STATE = {"answered": "found", "search_only": "nollm"}   # 그 밖의 state 는 화면에서 sorry
@@ -71,10 +74,12 @@ REVEAL_MINUTES = (0, 5, 15, 30)   # 원복·부분 공개 유지 시간 선택�
 
 @asynccontextmanager
 async def lifespan(_app):
-    fmt = logging.Formatter("%(levelname)-7s\t%(asctime)s\t%(message)s", datefmt="%Y-%m-%d %H:%M:%S")
+    setup_logging()
+    fmt = logging.Formatter("%(levelname)-7s\t%(asctime)s\t[%(name)s]\t[%(request_id)s]\t%(message)s", datefmt="%Y-%m-%d %H:%M:%S")
     for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
         for h in logging.getLogger(name).handlers:
             h.setFormatter(fmt)
+            h.addFilter(rid_filter)
     if len(config.SESSION_SECRET) < MIN_SECRET_LENGTH:
         raise RuntimeError(
             ".env 의 SESSION_SECRET 이 없거나 너무 짧습니다(%d자 이상). 아래 명령으로 만들어 넣어 주세요:\n"
@@ -83,7 +88,8 @@ async def lifespan(_app):
     yield
 
 
-app = FastAPI(title="도장곰 창구", lifespan=lifespan)
+app = FastAPI(title="도장곰 창구", lifespan=lifespan,
+              docs_url=None, redoc_url=None, openapi_url=None)   # API 문서(/docs·/redoc·/openapi.json)는 열지 않는다 (보안 점검 #6)
 # 쿠키는 브라우저를 닫으면 사라지는 세션 쿠키(max_age=None)이고 JavaScript에서 읽을 수 없다(HttpOnly).
 # 로컬은 http 라서 https_only=False. https 로 배포하면 True 로 바꾼다.
 app.add_middleware(SessionMiddleware, secret_key=config.SESSION_SECRET or secrets.token_urlsafe(32),
@@ -204,6 +210,7 @@ def login(body: Login, request: Request):      # 동기 함수: bcrypt 계산과
     except Exception as exc:                   # 비밀번호가 들어갈 수 있는 예외 메시지는 내보내지 않는다
         raise HTTPException(status_code=503, detail=f"로그인 처리 중 오류: {type(exc).__name__}") from None
     if not result.ok:
+        log.warning("로그인 실패: reason=%s", result.reason)
         return JSONResponse(status_code=LOGIN_STATUS[result.reason], content={
             "reason": result.reason, "message": LOGIN_MESSAGES[result.reason]})
     request.session.clear()                    # 이전 세션 값을 버리고 새로 시작
@@ -211,6 +218,7 @@ def login(body: Login, request: Request):      # 동기 함수: bcrypt 계산과
     request.session["user_id"] = result.user["user_id"]
     request.session["_user_cache"] = result.user
     request.session["_user_cached_at"] = time.time()
+    log.info("로그인 성공: user_id=%s level=%s", result.user["user_id"], result.user.get("access_level"))
     return {"user": result.user}
 
 
@@ -237,7 +245,8 @@ def _reveal_state(request: Request):
         request.session.pop("reveal", None)                     # 서버에서도 끈다
         return None
     remaining = None if until is None else int(until - time.time())   # 남은 초
-    return {"mode": reveal.get("mode"), "remaining": remaining, "reason": reveal.get("reason")}
+    return {"mode": reveal.get("mode"), "remaining": remaining, "reason": reveal.get("reason"),
+            "logged": bool(reveal.get("request_id"))}             # 관리실 켜기 기록이 있는지 (화면이 서버와 같은 기준으로 표시)
 
 
 def _reveal_active(request: Request, mode: str) -> bool:
@@ -277,11 +286,24 @@ def verify_password(body: VerifyPassword, request: Request, user: dict = Depends
     if body.purpose == "confirm":                               # 확인만 하는 경우
         return {"ok": True}
     reason = (body.reason or "").strip() or None                # 빈 사유는 None
+    reveal_id = None
+    if reason and _is_security_admin(user):                     # 관리실 원문 보기 켜기: 기록이 남아야 켜진다 (11_reveal_log.sql)
+        reveal_id = audit.new_request_id()                      # 이 번호로 이후 관리실 문서 복원 기록을 묶는다
+        try:
+            with db.restore_conn() as conn:
+                with conn.cursor() as cur:
+                    cur.execute("SELECT vault.log_reveal(%s, %s, %s)", (reveal_id, user["user_id"], reason))
+                conn.commit()
+        except Exception as exc:                                # 기록 없는 원문 보기는 하지 않는다
+            _log_restore_error(reveal_id, exc)
+            raise HTTPException(status_code=503, detail=f"원문 보기 기록 중 오류: {type(exc).__name__}") from None
     request.session["reveal"] = {                               # 원복 상태를 서버 세션에 둔다 (화면 타이머만으로는 우회 가능하므로)
         "mode": "full" if level == 2 else "partial",            # Lv2 실명 복원 / Lv1 이름 부분 공개
         "until": (time.time() + body.minutes * 60) if body.minutes else None,   # 끝나는 시각 (0 이면 로그아웃까지)
         "reason": reason,                                       # 복원 사유
+        "request_id": reveal_id,                                # 관리실 켜기 기록 번호 (채팅에서 켜면 None)
     }
+    log.info("2차 인증 활성화: mode=%s minutes=%d", request.session["reveal"]["mode"], body.minutes)
     return {"ok": True, "reveal": _reveal_state(request)}
 
 
@@ -312,6 +334,7 @@ def restore_tokens(body: RestoreTokens, request: Request, user: dict = Depends(l
     except Exception as exc:                                # 기록 실패 포함: 기록 없는 복원은 하지 않는다
         _log_restore_error(body.request_id, exc)
         raise HTTPException(status_code=503, detail=f"복원 처리 중 오류: {type(exc).__name__}") from None
+    log.info("실명 복원: request_id=%s tokens=%d", body.request_id, len(token_map))
     return {"map": token_map}
 
 
@@ -335,13 +358,13 @@ def partial_tokens(body: RestoreTokens, request: Request, user: dict = Depends(l
     except Exception as exc:                                # 기록 실패 포함: 기록 없는 공개는 하지 않는다
         _log_restore_error(body.request_id, exc)
         raise HTTPException(status_code=503, detail=f"부분 공개 처리 중 오류: {type(exc).__name__}") from None
+    log.info("부분 공개: request_id=%s tokens=%d", body.request_id, len(token_map))
     return {"map": token_map}
 
 
 @app.get("/api/health")
-def health():
-    return {"ok": True, "llm": bool(config.LLM_API_KEY), "embed": config.EMBED_PROVIDER,
-            "search_mode": (config.env("SEARCH_MODE", "and") or "and")}
+def health(user: dict = Depends(login_required)):           # 로그인 필요, 설정 정보는 내보내지 않는다 (보안 점검 #11)
+    return {"ok": True, "llm": bool(config.LLM_API_KEY)}     # llm: 채팅 화면의 'LLM 키 없음' 표시용
 
 
 _TOKEN_RE = re.compile(r"<[A-Z_]+_[0-9A-Za-z]+>")
@@ -441,6 +464,7 @@ def _doc_scope(user, category: str | None = None):
 @app.post("/api/chat")
 def ask(body: Ask, request: Request, user: dict = Depends(login_required)):
     request_id = audit.new_request_id()
+    set_request_id(request_id)
     started = time.perf_counter()
     prev = _previous_request(body.follow_up_of, user["user_id"])       # 직전 재질문 (본인 질문일 때만)
     context = _merge_context(prev)                                     # 이어받을 수 있으면 직전 가명 질문·토큰
@@ -494,6 +518,7 @@ def ask(body: Ask, request: Request, user: dict = Depends(login_required)):
             suggestions = [results[base + i] or s for i, s in enumerate(suggestions)]
             restored = True
 
+    log.info("질문 처리 완료: request_id=%s state=%s docs=%d latency_ms=%d", request_id, res["state"], len(docs), latency_ms)
     return {"request_id": request_id, "masked_query": masked_query, "query_tokens": res["query_tokens"],
             "docs": docs, "answer": answer_text, "state": _ui_state(res["state"]),
             "restored": restored,
@@ -553,13 +578,53 @@ def _merge_context(prev):
     return {k: prev[k] for k in ("masked_query", "query_tokens", "clarify_code", "key_version")}
 
 
+def _is_security_admin(user) -> bool:
+    """관리실 이용 조건: 보안 관리자(is_admin)이면서 Lv2 (2026-12-04 팀 결정: 관리실은 admin 전용).
+    Lv2 를 함께 보는 이유: 관리실 문서 복원 DB 함수(vault.restore_doc_token)가 Lv2 를 따로 확인한다."""
+    return bool(user.get("is_admin")) and user.get("access_level") == 2
+
+
 def admin_required(request: Request):
     user = _session_user(request)
     if user is None:
         raise HTTPException(status_code=401, detail="로그인이 필요합니다.")
-    if user.get("access_level") != 2:
-        raise HTTPException(status_code=403, detail="Lv2 권한이 필요합니다.")
+    if not _is_security_admin(user):
+        raise HTTPException(status_code=403, detail="관리실은 보안 관리자만 이용할 수 있습니다.")
     return user
+
+
+def _admin_reveal_on(request: Request) -> bool:
+    """관리실 원문 보기가 켜져 있는지. 관리실 상단 버튼으로 켠 상태(실명 복원 + 사유 + 켜기 기록)만 인정한다.
+    채팅 화면에서 켠 원복(사유·기록 없음)으로는 관리실 원문이 열리지 않는다."""
+    state = _reveal_state(request)                              # 유지 시간이 지났으면 None
+    if not (state and state["mode"] == "full" and state.get("reason")):
+        return False
+    return bool((request.session.get("reveal") or {}).get("request_id"))   # audit.restore_log(mode=reveal)에 남은 경우만
+
+
+def admin_reveal_required(request: Request, user: dict = Depends(admin_required)):
+    """원문이 있어야 쓰는 관리실 화면(인물 정리·정리 기록)용. 원문 보기가 꺼져 있으면 403."""
+    if not _admin_reveal_on(request):
+        raise HTTPException(status_code=403, detail="관리실 상단의 '원문 보기'를 켠 뒤 이용할 수 있습니다.")
+    return user
+
+
+def _mask_pii(value, label=None):
+    """원문 보기가 꺼져 있을 때 관리실 화면에 보내는 값.
+    이름(PERSON): 공백을 빼고 첫 글자·끝 글자만 남긴다 (vault.mask_name 과 같은 규칙: 윤선영 → 윤*영, 김민 → 김*).
+    그 밖(전화·이메일·주소 등): 7자 이상이면 앞 3자, 짧으면 앞 1자만 남기고 * 로 가린다."""
+    if not value:
+        return value
+    s = str(value)
+    if (label or "PERSON") == "PERSON":
+        s = "".join(s.split())
+        if len(s) <= 1:
+            return "*"
+        if len(s) == 2:
+            return s[0] + "*"
+        return s[0] + "*" * (len(s) - 2) + s[-1]
+    keep = 3 if len(s) > 6 else 1
+    return s[:keep] + "*" * (len(s) - keep)
 
 
 @app.get("/admin")
@@ -567,7 +632,7 @@ def admin(request: Request):
     user = _session_user(request)
     if user is None:
         return RedirectResponse("/login", status_code=303)
-    if user.get("access_level") != 2:
+    if not _is_security_admin(user):                            # 관리실은 보안 관리자 전용
         return RedirectResponse("/", status_code=303)
     return FileResponse(STATIC / "admin.html")
 
@@ -682,7 +747,7 @@ def admin_dashboard_activity(days: int = Query(14, ge=7, le=60), user: dict = De
         out["now_hour"] = int(cur.fetchone()[0])                                                # 지금 몇 시인지 (한국)
         cur.execute(f"""SELECT COUNT(*), COUNT(DISTINCT user_id) FROM audit.query_log WHERE {kst_day} = {today}""")
         out["queries_today"], out["users_today"] = (int(x) for x in cur.fetchone())
-        cur.execute(f"SELECT COUNT(*) FROM audit.restore_log WHERE {kst_day} = {today}")
+        cur.execute(f"SELECT COUNT(*) FROM audit.restore_log WHERE {kst_day} = {today} AND mode <> 'reveal'")   # 켜기 기록은 복원 수에서 뺀다
         out["restores_today"] = int(cur.fetchone()[0])                                          # 오늘 원문 복원 수
     with db.admin_conn() as conn, conn.cursor() as cur:
         cur.execute(f"""SELECT d::date, COALESCE(c.n, 0)
@@ -825,15 +890,13 @@ def admin_restore_doc_tokens(body: DocRestoreTokens, request: Request, user: dic
     """관리실 문서 상세의 원문 복원 (4-1).
     질문이 없는 경로라 vault.restore_token(본인 질문 확인)을 쓸 수 없어 vault.restore_doc_token 을 쓴다.
     DB 함수가 Lv2 확인 → 그 문서의 토큰인지 확인 → restore_log 에 사유·문서 번호와 함께 기록 → 원문 반환을 한다."""
-    state = _reveal_state(request)                              # 원복 상태 (유지 시간 확인 포함)
-    if not state or state["mode"] != "full":                    # 원복이 꺼져 있으면
-        raise HTTPException(status_code=403, detail="2차 인증이 필요합니다.")
-    if not state.get("reason"):                                 # 관리실 복원은 사유가 있어야 한다
-        raise HTTPException(status_code=400, detail="복원 사유를 입력해 주세요.")
+    if not _admin_reveal_on(request):                           # 관리실 원문 보기(사유 + 켜기 기록)가 꺼져 있으면
+        raise HTTPException(status_code=403, detail="2차 인증이 필요합니다. 관리실 상단의 '원문 보기'를 켜 주세요.")
+    state = _reveal_state(request)                              # 사유를 기록에 함께 남긴다
     valid = sorted({t for t in body.tokens if _RESTORE_TOKEN_RE.fullmatch(t)})   # 형식이 맞는 토큰만
     if not valid:
         return {"map": {}}
-    request_id = audit.new_request_id()                         # 이번 복원 묶음의 번호 (서버가 만든다)
+    request_id = request.session["reveal"]["request_id"]        # 원문 보기를 켤 때 남긴 기록(mode=reveal)과 같은 번호로 묶는다
     try:
         with db.restore_conn() as conn:
             with conn.cursor() as cur:
@@ -851,6 +914,7 @@ def admin_restore_doc_tokens(body: DocRestoreTokens, request: Request, user: dic
 
 @app.get("/api/admin/review")
 def admin_review_list(
+    request: Request,
     q: str = Query(""),
     status: str = Query(None),
     sort: str = Query("priority"),
@@ -859,10 +923,12 @@ def admin_review_list(
     user: dict = Depends(admin_required),
 ):
     from starter import db
+    reveal = _admin_reveal_on(request)                              # 꺼져 있으면 이름을 가리고 이름 검색도 막는다
     order_by = _REVIEW_SORTS.get(sort, _REVIEW_SORTS["priority"])   # 모르는 값이면 기본 정렬
     conditions, params = [], {}
     if q.strip():
-        conditions.append("(t.normalized ILIKE %(q)s OR %(q_raw)s = ANY(p.doc_id))")
+        conditions.append("(t.normalized ILIKE %(q)s OR %(q_raw)s = ANY(p.doc_id))" if reveal
+                          else "(%(q_raw)s = ANY(p.doc_id))")
         params["q"] = f"%{q.strip()}%"
         params["q_raw"] = q.strip()
     if status:
@@ -933,6 +999,11 @@ def admin_review_list(
             "clues": clues_resolved,
             "info_label": info_resolved,
         })
+    if not reveal:                                                  # 원문 보기가 꺼져 있으면 가린다
+        for it in items:
+            it["normalized"] = _mask_pii(it["normalized"])
+            for c in it["clues"] + it["info_label"]:
+                c["normalized"] = _mask_pii(c["normalized"], c["label"])
     return {"items": items, "total": total, "page": page, "size": size}
 
 
@@ -979,6 +1050,7 @@ def admin_review_update(person_id: str, body: _ReviewStatusBody, user: dict = De
 
 @app.get("/api/admin/tokens")
 def admin_token_list(
+    request: Request,
     q: str = Query(""),
     label: str = Query(""),
     sort: str = Query("recent"),
@@ -987,10 +1059,12 @@ def admin_token_list(
     user: dict = Depends(admin_required),
 ):
     from starter import db
+    reveal = _admin_reveal_on(request)                              # 꺼져 있으면 원문을 비우고 정규화 값을 가린다
     order_by = _TOKEN_SORTS.get(sort, _TOKEN_SORTS["recent"])
     conditions, params = [], {}
     if q.strip():
-        conditions.append("(t.token ILIKE %(q)s OR t.normalized ILIKE %(q)s)")
+        conditions.append("(t.token ILIKE %(q)s OR t.normalized ILIKE %(q)s)" if reveal
+                          else "(t.token ILIKE %(q)s)")             # 꺼져 있으면 원문으로 검색할 수 없다
         params["q"] = f"%{q.strip()}%"
     if label.strip():
         conditions.append("t.label = %(label)s")
@@ -1010,14 +1084,15 @@ def admin_token_list(
     items = []
     for r in rows:
         items.append({
-            "token": r[0], "label": r[1], "normalized": r[2],
-            "originals": r[3] or [], "created_at": str(r[4]) if r[4] else "",
+            "token": r[0], "label": r[1], "normalized": r[2] if reveal else _mask_pii(r[2], r[1]),
+            "originals": (r[3] or []) if reveal else [], "created_at": str(r[4]) if r[4] else "",
         })
     return {"items": items, "total": total, "page": page, "size": size}
 
 
 @app.get("/api/admin/persons")
 def admin_person_list(
+    request: Request,
     q: str = Query(""),
     status: str = Query(""),
     sort: str = Query("recent"),
@@ -1026,10 +1101,12 @@ def admin_person_list(
     user: dict = Depends(admin_required),
 ):
     from starter import db
+    reveal = _admin_reveal_on(request)                              # 꺼져 있으면 이름을 가리고 이름 검색도 막는다
     order_by = _PERSON_SORTS.get(sort, _PERSON_SORTS["recent"])
     conditions, params = [], {}
     if q.strip():
-        conditions.append("(p.person_id ILIKE %(q)s OR t.normalized ILIKE %(q)s)")
+        conditions.append("(p.person_id ILIKE %(q)s OR t.normalized ILIKE %(q)s)" if reveal
+                          else "(p.person_id ILIKE %(q)s)")
         params["q"] = f"%{q.strip()}%"
     if status.strip():
         if status == "pending":
@@ -1058,7 +1135,7 @@ def admin_person_list(
     items = []
     for r in rows:
         items.append({
-            "person_id": r[0], "token": r[1], "normalized": r[2] or "",
+            "person_id": r[0], "token": r[1], "normalized": (r[2] or "") if reveal else _mask_pii(r[2] or ""),
             "status": r[3], "doc_ids": r[4] or [], "role": r[5] or "",
             "created_at": str(r[6]) if r[6] else "",
         })
@@ -1075,6 +1152,7 @@ class _PersonMergeBody(BaseModel):
 
 @app.get("/api/admin/persons/merge-preview")
 def admin_merge_preview(
+    request: Request,
     ids: str = Query(..., description="comma-separated person_ids"),
     user: dict = Depends(admin_required),
 ):
@@ -1096,7 +1174,8 @@ def admin_merge_preview(
     items = []
     for r in rows:
         items.append({
-            "person_id": r[0], "token": r[1], "normalized": r[2] or "",
+            "person_id": r[0], "token": r[1],
+            "normalized": (r[2] or "") if _admin_reveal_on(request) else _mask_pii(r[2] or ""),
             "status": r[3], "doc_ids": r[4] or [], "role": r[5] or "",
             "reg_id": r[6] or "", "info_label": r[7] or [],
         })
@@ -1168,6 +1247,7 @@ class _PersonSplitBody(BaseModel):
 
 @app.get("/api/admin/persons/split-preview")
 def admin_split_preview(
+    request: Request,
     person_id: str = Query(...),
     user: dict = Depends(admin_required),
 ):
@@ -1192,7 +1272,8 @@ def admin_split_preview(
     items = []
     for r in rows:
         items.append({
-            "person_id": r[0], "token": r[1], "normalized": r[2] or "",
+            "person_id": r[0], "token": r[1],
+            "normalized": (r[2] or "") if _admin_reveal_on(request) else _mask_pii(r[2] or ""),
             "status": r[3], "doc_ids": r[4] or [], "role": r[5] or "",
             "reg_id": r[6] or "",
         })
@@ -1310,7 +1391,7 @@ def admin_detection_review_list(
 
 
 @app.get("/api/admin/detection-review/{doc_id}")
-def admin_detection_review_detail(doc_id: str, user: dict = Depends(admin_required)):
+def admin_detection_review_detail(doc_id: str, request: Request, user: dict = Depends(admin_required)):
     from starter import db
     with db.rag_conn() as conn, conn.cursor() as cur:
         cur.execute("""
@@ -1340,13 +1421,14 @@ def admin_detection_review_detail(doc_id: str, user: dict = Depends(admin_requir
                         (doc_id,))
             for tok, v, nl, rev, ca in cur.fetchall():
                 verdicts[tok] = {"verdict": v, "new_label": nl, "reviewer": rev, "reviewed_at": str(ca)}
+    reveal = _admin_reveal_on(request)                              # 꺼져 있으면 정규화 값을 가린다
     tokens = []
     for tok in sorted(all_tokens):
         info = token_info.get(tok, {})
         vd = verdicts.get(tok)
         tokens.append({
             "token": tok, "label": info.get("label", "unknown"),
-            "normalized": info.get("normalized", ""),
+            "normalized": info.get("normalized", "") if reveal else _mask_pii(info.get("normalized", ""), info.get("label")),
             "verdict": vd["verdict"] if vd else None,
             "new_label": vd.get("new_label") if vd else None,
             "reviewer": vd.get("reviewer") if vd else None,
@@ -1599,6 +1681,7 @@ def admin_user_update(user_id: str, body: _UserUpdateBody, user: dict = Depends(
         if not cur.fetchone():
             raise HTTPException(status_code=404, detail="사용자를 찾을 수 없습니다.")
         conn.commit()
+    log.info("사용자 변경: target=%s fields=%s", user_id, list(params.keys() - {"uid"}))
     return {"ok": True, "user_id": user_id}
 
 
@@ -1780,6 +1863,7 @@ async def admin_upload(
             conn.commit()
     except Exception:
         logging.exception("업로드 감사 로그 기록 실패 (job_id=%s)", job_id)
+    log.info("문서 업로드: job_id=%s docs=%d file=%s", job_id, len(documents), data_path.name)
     threading.Thread(
         target=_run_ingest_subprocess,
         args=(job_id, str(data_path)), daemon=True,
@@ -1849,7 +1933,7 @@ def admin_upload_history(
 
 # --- 인물 정리 탭 (로컬 실험: HTW-person-review) ---
 from service.person_desk import make_router as _make_person_desk_router   # 이름별 후보·식별자 붙이기 API
-app.include_router(_make_person_desk_router(admin_required))              # 관리자 권한 확인 함수를 넘겨 준다
+app.include_router(_make_person_desk_router(admin_reveal_required))       # 보안 관리자 + 원문 보기 켜짐 (이름 원문을 보여 주는 화면)
 from service import doc_type_desk                                                 # 새 문서 종류 등록·수정·취소 (is_admin 전용)
 app.include_router(doc_type_desk.make_router(admin_required, POLICY))
 

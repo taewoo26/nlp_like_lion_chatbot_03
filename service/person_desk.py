@@ -231,7 +231,8 @@ class _ConfirmBody(BaseModel):
 
 
 def make_router(admin_required):
-    """app.py 의 admin_required 를 받아 라우터를 만든다 (순환 import 방지)."""
+    """app.py 의 admin_reveal_required(보안 관리자 + 관리실 원문 보기 켜짐)를 받아 라우터를 만든다 (순환 import 방지).
+    이름 원문을 보여 주는 화면이라 원문 보기가 꺼져 있으면 모든 API 가 403 이다."""
     from starter import clarify, db
 
     router = APIRouter()

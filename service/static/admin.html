@@ -23,7 +23,8 @@
       </div>
     </a>
     <div class="header-right">
-      <span class="pill"><span class="dot"></span> Lv2 · 관리자</span>
+      <span class="pill"><span class="dot"></span> 보안 관리자</span>
+      <button class="btn-restore" id="restoreModeBtn" onclick="toggleRestoreMode()" title="켜면 관리실 모든 화면에서 원문이 보여요. 비밀번호와 사유가 필요해요.">🔓 원문 보기</button>
       <span class="pill timer-pill" id="timerPill">⏱ 세션 <b id="timer">30:00</b> 남음 <button type="button" class="ext-btn" id="extendBtn" title="로그인 시간을 30분으로 다시 채워요">연장</button></span>
       <button class="btn-logout" id="logoutBtn">로그아웃</button>
     </div>
@@ -44,7 +45,7 @@
         <a href="#keys" id="navKeys" hidden><span class="icon">🔑</span>키 관리</a>
       </nav>
     </div>
-    <div class="sidebar-footer">관리실은 Lv2 전용이에요.</div>
+    <div class="sidebar-footer">관리실은 보안 관리자 전용이에요.</div>
   </aside>
   <div class="sidebar-overlay" id="sidebarOverlay"></div>
 
@@ -107,7 +108,7 @@
           <h3>누가 관리실에 들어오나요</h3>
           <div class="level"><b class="lv0">Lv0</b> 챗봇 · 지정된 문서만 · 토큰 답변</div>
           <div class="level"><b class="lv1">Lv1</b> 챗봇 · 담당 업무 문서 · 토큰 답변 · 이름 부분 공개 (비밀번호 확인 후)</div>
-          <div class="level"><b class="lv2">Lv2</b> 업무 문서 전체 · 원문 복원 (비밀번호 확인 후) + 관리실</div>
+          <div class="level"><b class="lv2">Lv2</b> 업무 문서 전체 · 원문 복원 (비밀번호 확인 후) · 관리실은 보안 관리자만</div>
         </div>
       </div>
 
@@ -189,7 +190,6 @@
           </select>
         </div>
         <button class="btn-primary" onclick="filterDocs()">조회</button>
-        <button class="btn-restore" id="restoreModeBtn" onclick="toggleRestoreMode()">🔓 원문 복원</button>
       </div>
 
       <table class="data-table" id="docsTable">
