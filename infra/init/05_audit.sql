@@ -231,7 +231,7 @@ REVOKE ALL ON FUNCTION vault.restore_doc_token(text, text, text, text, text) FRO
 
 -- 부분 공개(Lv1): restore_log.mode 에 'partial' 을 더한다. 이미 있는 DB 에도 다시 실행하면 적용된다
 ALTER TABLE audit.restore_log DROP CONSTRAINT IF EXISTS restore_log_mode_chk;
-ALTER TABLE audit.restore_log ADD CONSTRAINT restore_log_mode_chk CHECK (mode IN ('full', 'partial'));
+ALTER TABLE audit.restore_log ADD CONSTRAINT restore_log_mode_chk CHECK (mode IN ('full', 'partial', 'reveal'));   -- reveal: 관리실 원문 보기 켜기 (11_reveal_log.sql). 이 파일을 다시 실행해도 그 기록이 막히지 않게 함께 둔다
 
 -- 이름 마스킹: 공백을 빼고 첫 글자·끝 글자만 남긴다. 윤선영 → 윤*영, 남궁민수 → 남**수, 김민 → 김*
 CREATE OR REPLACE FUNCTION vault.mask_name(p_name text)
