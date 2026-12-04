@@ -60,6 +60,7 @@
           <button class="num-toggle" id="numToggle" onclick="toggleNums()">👁 남은 건수 보기</button>
         </span>
       </div>
+      <div id="docTypeAlert" class="dt-alert" hidden onclick="showPage('doctypes')"></div>   <!-- 미등록 문서 종류 알림 (개인정보 담당자만) -->
 
       <div class="stats">
         <div class="stat-card" data-wm="">
@@ -149,6 +150,7 @@
         <h2>문서 관리</h2>
         <div style="display:flex;align-items:center;gap:14px">
           <span class="scope">사내 문서 <b id="docsTotal">187</b>건 · 가명 적재 상태</span>
+          <button class="btn-doctypes" id="navDocTypes" hidden onclick="showPage('doctypes')">🗂️ 문서 종류 관리 <span class="dt-badge" id="dtBadge" hidden></span></button>
           <button class="btn-primary" onclick="showUpload()">Lv2 문서 업로드</button>
         </div>
       </div>
@@ -674,6 +676,23 @@
         <span class="scope">Lv2 전용 · 사용자 <b id="usersTotal">-</b>명</span>
       </div>
 
+      <div class="am-card">                                     <!-- 레벨별 열람 범위 -->
+        <div class="am-head">
+          <div><h3 class="am-title">레벨별 열람 범위</h3>
+            <div class="am-sub">지금 적용 중인 권한 정책과 적재된 문서 기준이에요. 질문할 때 이 범위 안에서만 검색해요.</div></div>
+          <label class="am-pick">이 계정으로 보기
+            <select id="amUser" onchange="loadAccessMap(this.value)"><option value="">계정 선택 안 함</option></select></label>
+        </div>
+        <div id="amUserBar"></div>
+        <div class="am-stats" id="amStats"></div>
+        <div class="am-grid" id="amGrid"><div class="am-empty">불러오는 중…</div></div>
+        <div class="am-legend">
+          <span><i class="am-sw ok"></i>열람</span><span><i class="am-sw cond"></i>조건부</span><span><i class="am-sw no"></i>열람 불가</span>
+          <span><i class="am-chip-sw"></i>관리자가 등록·수정한 종류</span>
+          <span id="amUserLegend" hidden><b class="am-vis">✓</b> 선택한 계정이 보는 종류</span>
+        </div>
+      </div>
+
       <div class="filter-bar">
         <div class="filter-group">
           <label>소속 팀</label>
@@ -727,6 +746,41 @@
       <div class="pagination" id="usersPagination"></div>
     </section>
     <!-- ═══ 키 관리 (보안 관리자 is_admin 전용, 설계 문서 'HMAC 키 교체 설계안' 3단계) ═══ -->
+    <section id="page-doctypes" class="page-section">
+      <a href="#" class="back-link" onclick="event.preventDefault();showPage('docs')">← 문서 관리</a>
+      <div class="main-header">
+        <h2>문서 종류 관리</h2>
+        <span class="scope">개인정보 담당자 전용 · 정책에 없는 종류의 문서는 등록 전까지 개인정보 담당자만 볼 수 있어요</span>
+      </div>
+      <div id="dtNotice"></div>
+      <h3 class="dt-h">새 문서 종류 <small id="dtNewCount"></small></h3>
+      <p class="dt-help">적재된 문서 중 권한 정책에 없는 종류예요. 내용을 보고 분류와 최소 레벨을 정해 등록하면, 다음 질문부터 그 레벨의 직원에게 검색돼요.</p>
+      <div id="dtNewList" class="dt-new-list"><div class="dt-empty">불러오는 중…</div></div>
+      <details class="dt-held" id="dtHeldBox" hidden><summary>보류한 종류 <b id="dtHeldCount"></b> <span>· 문서는 그대로(개인정보 담당자만 열람), 새 종류 목록과 알림에서만 빠져요</span></summary>
+        <div id="dtHeldList"></div></details>
+      <h3 class="dt-h" >변경 기록 <small id="dtLogCount"></small></h3>
+      <p class="dt-help">문서 종류 등록·수정·취소·보류·해제가 모두 남아요 (audit.policy_change_log).</p>
+      <table class="data-table">
+        <thead><tr><th style="width:150px">시각</th><th style="width:110px">처리자</th><th style="width:100px">동작</th><th>문서 종류</th><th>변경 내용</th><th>이유</th><th style="width:70px">정책 버전</th></tr></thead>
+        <tbody id="dtLogBody"><tr><td colspan="7" style="text-align:center;color:var(--ink2);padding:24px">불러오는 중…</td></tr></tbody>
+      </table>
+      <div style="text-align:center;margin-top:10px"><button class="btn-reset" id="dtLogMore" hidden onclick="loadDocTypeLog(_dtLogPage + 1)">더 보기</button></div>
+      <div style="height:28px"></div>
+      <h3 class="dt-h">등록된 문서 종류 <small id="dtRegCount"></small></h3>
+      <p class="dt-help"><b>기본</b> = 정책 파일 초기값, <b>관리자</b> = 이 화면에서 등록·수정한 값. 관리자 값은 취소하면 새 종류는 다시 미등록으로, 기본 종류는 초기값으로 돌아가요.</p>
+      <div style="display:flex;gap:8px;margin-bottom:10px">
+        <input id="dtFilter" class="dt-input" placeholder="종류 이름으로 찾기" oninput="renderDocTypes()" style="max-width:240px">
+        <select id="dtFilterCat" class="dt-input" onchange="renderDocTypes()" style="max-width:160px">
+          <option value="">분류 전체</option><option>공개</option><option>고객업무</option><option>내부업무</option><option>직원개인</option>
+        </select>
+      </div>
+      <table class="data-table">
+        <thead><tr><th>문서 종류</th><th>분류</th><th>최소 레벨</th><th>문서 수</th><th>출처</th><th style="width:240px">관리</th></tr></thead>
+        <tbody id="dtRegBody"><tr><td colspan="6" style="text-align:center;color:var(--ink2);padding:32px">불러오는 중…</td></tr></tbody>
+      </table>
+
+    </section>
+
     <section id="page-keys" class="page-section">
       <div class="main-header">
         <h2>HMAC 키 관리</h2>

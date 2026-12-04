@@ -11,6 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
 from access_policy import CATEGORY_BASE_LEVEL, POLICY_PATH, TEAM_CD_PATTERN, VALID_LEVELS, load_policy  # noqa: E402
+from access_policy import check_doc_type_entry, with_overrides  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = {
@@ -278,6 +279,46 @@ def test_level_floor_allows_raising():
     for cat, raised in (("공개", 1), ("고객업무", 2)):
         t = _first_of(cat)
         assert _load_modified(t, raised).min_levels[t] == raised
+
+
+# --- 관리실 '문서 종류'에서 등록·수정한 값 (with_overrides) -------------------------------
+_LV1_CARD = {"access_level": 1, "team_cd": "DEPT_CARD_OPS", "is_admin": False}   # 고객 업무 팀 Lv1
+_LV2 = {"access_level": 2, "team_cd": "DEPT_HR", "is_admin": False}
+_ADMIN = {"access_level": 2, "team_cd": "DEPT_INFOSEC", "is_admin": True}
+
+
+def test_unregistered_doc_type_admin_only():
+    # 정책에 없는 종류: 등록 전에는 개인정보 담당자만
+    assert not policy.can_view_doc(_LV1_CARD, "새양식", ())
+    assert not policy.can_view_doc(_LV2, "새양식", ())
+    assert policy.can_view_doc(_ADMIN, "새양식", ())
+
+
+def test_override_registers_new_doc_type():
+    # 고객업무 Lv1 로 등록하면 고객 업무 팀 Lv1 부터 보인다. 원래 정책 객체는 그대로
+    p = with_overrides(policy, [("새양식", 1, "고객업무")])
+    assert p.can_view_doc(_LV1_CARD, "새양식", ()) and p.can_view_doc(_LV2, "새양식", ())
+    assert not policy.is_registered("새양식")
+
+
+def test_override_changes_base_doc_type():
+    # 기본 종류도 관리자 값이 우선 (카드배송문의 Lv1 → Lv2)
+    t = _first_of("고객업무")
+    p = with_overrides(policy, [(t, 2, "고객업무")])
+    assert p.min_levels[t] == 2 and not p.can_view_doc(_LV1_CARD, t, ())
+
+
+def test_override_ignores_invalid_rows():
+    # 분류 하한보다 낮거나 모르는 분류인 행은 적용하지 않는다 (모르면 막는 쪽)
+    p = with_overrides(policy, [("새양식", 0, "고객업무"), ("새양식2", 1, "없는분류")])
+    assert not p.is_registered("새양식") and not p.is_registered("새양식2")
+
+
+def test_check_doc_type_entry():
+    assert check_doc_type_entry("새양식", 1, "고객업무") is None
+    assert check_doc_type_entry(" 새양식", 1, "고객업무")          # 앞뒤 공백
+    assert check_doc_type_entry("새양식", 0, "직원개인")           # 하한 위반
+    assert check_doc_type_entry("새양식", 3, "공개")               # 없는 레벨
 
 
 if __name__ == "__main__":
