@@ -227,6 +227,27 @@ def is_fragment(cur_terms, prev_code, has_identifier=False):
     return not rest                               # 그 밖에는 남는 키워드가 없을 때만
 
 
+def _sido_only_answer(prev_masked, cur_masked):
+    """지역 되묻기('어느 지역의 북구인가요?') 뒤의 보충 답이 구 없이 시·도만이면 처리 방법을 정한다.
+
+    반환: 시·도 바로 뒤에 물었던 구를 넣은 보충 답 ('대구요' → '대구요 북구')
+          / 'not_owner' (그 시·도에 물었던 구가 없음: '서울' + 북구 → 다시 묻는다)
+          / None (해당 없음: 구까지 답함, 다른 겹치는 구만 답함, 지역 말이 없음 → 기존 규칙)
+    지역 판정(address.query_regions)은 시·도 바로 뒤의 구만 묶어 읽으므로 구를 뒤에 따로 붙이면 안 된다."""
+    from . import address                         # 지연 import
+    _, asked = address.query_regions(prev_masked)   # 직전에 물었던 구 이름 ('북구')
+    if not asked:
+        return None
+    regions, cur_ask = address.query_regions(cur_masked)
+    if cur_ask or not regions or " " in regions[0]:   # 겹치는 구를 다시 답함 / 지역 없음 / 구까지 답함
+        return None
+    if regions[0] not in address._SIGUNGU_OWNERS.get(asked, ()):   # '서울특별시'에는 '북구'가 없음
+        return "not_owner"
+    words = cur_masked.split()
+    i = next(i for i, w in enumerate(words) if _is_region_word(w))   # 시·도 말의 자리
+    return " ".join(words[:i + 1] + [asked] + words[i + 1:])
+
+
 def merge_query(prev_masked, prev_tokens, cur_masked, cur_tokens, cur_terms, prev_code):
     """직전 질문과 지금 조각을 합친다. 반환: (합친 가명 질문, 합친 토큰) 또는 None(합치지 않음).
 
@@ -239,6 +260,12 @@ def merge_query(prev_masked, prev_tokens, cur_masked, cur_tokens, cur_terms, pre
         return None                               # 지금 질문만으로 검색
     role_words = _role_words()                    # 역할 말
     replaced = {token_kind(t) for t in list(cur_tokens) + cur_tails}   # 새로 들어온 토큰 종류 (새 끝자리 → 이전 끝자리 버림)
+    if prev_code == "ask_region":                 # CLR-01 지역 되묻기 뒤 '대구'처럼 시·도만 답한 경우
+        sido_only = _sido_only_answer(prev_masked, cur_masked)
+        if sido_only == "not_owner":              # 그 시·도에 물었던 구가 없음 ('서울' + 북구)
+            return prev_masked, list(prev_tokens)   # 넓혀 찾지 않고 직전 질문 그대로 → 같은 되묻기
+        if sido_only:                             # '대구' → '대구 북구' (시·도 바로 뒤에 구를 붙여야 지역 판정이 읽는다)
+            cur_masked = sido_only
     cur_words = cur_masked.split()                # 지금 질문의 어절
     has_role = any(_bare(w) in role_words for w in cur_words)   # 지금 질문에 역할 말이 있는지
     has_region = any(_is_region_word(w) for w in cur_words)     # 지금 질문에 지역 말이 있는지
