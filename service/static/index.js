@@ -487,7 +487,7 @@ async function loadMe(){
   const user = ME;
   $("#whoText").textContent = `${user.user_id} · ${user.user_name} · Lv${user.access_level}`;
   $("#whoPill").hidden = false; $("#logoutBtn").hidden = false;
-  $("#adminBtn").hidden = user.access_level !== 2;
+  $("#adminBtn").hidden = !(user.is_admin && user.access_level === 2);   // 관리실은 보안 관리자 전용 (2026-12-04 팀 결정)
   $("#restoreBtn").hidden = user.access_level !== 2;
   $("#partialBtn").hidden = user.access_level !== 1;   // Lv1 전용 (Lv2 도 쓰게 하려면 < 1, 서버·DB 함수도 함께)
   DojangSession.start(me.session_remaining, {timerEl: $("#sessionTimer"), pillEl: $("#timerPill"), extendBtn: $("#extendBtn"), onExpire: clearHistory});
