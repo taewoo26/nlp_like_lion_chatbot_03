@@ -49,6 +49,7 @@ function showPage(id){
   if(id === "detection-review") loadDetectionReview(1);
   if(id === "keys") loadKeys();
   if(id === "doctypes") loadDocTypes();
+  if(id === "users") loadAccessMap(document.getElementById("amUser").value);   // 사용자 권한 위쪽: 레벨별 열람 범위
   const sidebarId = (id === "upload" || id === "doctypes") ? "docs" : id;   // 업로드·문서 종류는 문서 관리 아래 화면
   document.querySelectorAll(".sidebar nav a").forEach(a => {
     a.classList.toggle("active", a.getAttribute("href") === "#" + sidebarId);
@@ -2740,6 +2741,7 @@ async function loadDocTypes(){
     _dt = await dtFetch("/api/admin/doc-type-policy");
     notice.innerHTML = "";
     renderDocTypes();
+    loadDocTypeLog(1);
   } catch(e){
     notice.innerHTML = '<div class="process-note" style="color:var(--ink-red);margin:0 0 16px">' + esc(e.message) + '</div>';
   }
@@ -2781,15 +2783,26 @@ function renderDocTypes(){
         <label>최소 레벨 <select id="${id}_lv" class="dt-input">${dtLevelOptions("고객업무", 1)}</select></label>
         <label class="dt-grow">이유 <input id="${id}_why" class="dt-input" placeholder="예: 고객 해지 요청서 · 고객 정보 포함" maxlength="300"></label>
         <button class="btn-primary" onclick="dtRegister(${i})">등록</button>
+        <button class="btn-reset" title="지금은 등록하지 않음: 문서는 그대로, 목록·알림에서만 빠져요" onclick="dtHold(${i})">보류</button>
       </div>
       <div class="dt-cat-help" id="${id}_lv_help">${DT_CAT_HELP["고객업무"]}</div>
     </div>`;
   }).join("") : '<div class="dt-empty">✓ 모든 문서 종류가 정책에 등록되어 있어요.</div>';
 
+  // 보류 목록
+  const held = _dt.held || [];
+  document.getElementById("dtHeldBox").hidden = !held.length;
+  document.getElementById("dtHeldCount").textContent = held.length ? `${held.length}개` : "";
+  document.getElementById("dtHeldList").innerHTML = held.map(h => `<div class="dt-held-row">
+      <b>${esc(h.doc_type)}</b><span class="dt-meta">문서 ${h.docs}건 · ${esc(h.updated_by || "")} · ${h.updated_at ? fmtTime(h.updated_at) : ""}</span>
+      <span class="dt-held-why">${esc(h.reason || "")}</span>
+      <button class="btn-resolve ok" onclick="dtUnhold('${esc(h.doc_type)}')">보류 해제</button></div>`).join("");
+
   // 등록된 종류 표
   const q = (document.getElementById("dtFilter").value || "").trim();
   const fc = document.getElementById("dtFilterCat").value;
-  const rows = _dt.registered.filter(r => (!q || r.doc_type.includes(q)) && (!fc || r.category === fc));
+  const rows = _dt.registered.filter(r => (!q || r.doc_type.includes(q)) && (!fc || r.category === fc))
+    .sort((a, b) => (b.source === "관리자") - (a.source === "관리자") || b.docs - a.docs || a.doc_type.localeCompare(b.doc_type));   // 관리자 값 → 문서 많은 순
   document.getElementById("dtRegCount").textContent = `${_dt.registered.length}개`;
   document.getElementById("dtRegBody").innerHTML = rows.map(r => {
     const key = esc(r.doc_type);
@@ -2845,6 +2858,125 @@ async function dtCancel(doc_type, inBase){
     const r = await dtFetch("/api/admin/doc-type-policy/cancel", {method: "POST", headers: {"Content-Type": "application/json"},
       body: JSON.stringify({doc_type, note: note.trim()})});
     showAdminToast(`${doc_type}: ${r.now} (정책 v${r.policy_version})`, "ok");
+    await loadDocTypes(); loadDocTypeAlert();
+  } catch(e){ showAdminToast(e.message, "fail"); }
+}
+
+
+/* ── 레벨별 열람 범위 (사용자 권한 위쪽) ── */
+let _amUsersLoaded = false;
+const AM_COLS = [["lv0", "Lv0", "전 직원"], ["lv1", "Lv1", "업무 담당자"], ["lv2", "Lv2", "팀장"], ["admin", "개인정보 담당자", "is_admin"]];
+const AM_CAT_DESC = {"공개": "공지·안내", "고객업무": "상담·민원·신청", "내부업무": "보고·회의·결재", "직원개인": "인사·감사·소명", "미등록": "정책에 없는 종류"};
+
+function amCell(cat, col, customerTeams){         // 분류 × 레벨 칸: 열람 / 조건부 / 열람 불가
+  const ok = '<div class="am-cell ok">✓ 열람</div>', no = '<div class="am-cell no">열람 불가</div>';
+  if(col === "admin") return ok;                  // 개인정보 담당자는 전부 (미등록 포함)
+  if(cat === "미등록" || cat === "직원개인") return no;
+  if(cat === "공개") return ok;
+  if(col === "lv0") return no;
+  if(col === "lv2") return ok;
+  if(cat === "고객업무") return `<div class="am-cell cond" title="${esc(customerTeams)}">고객 업무 팀만<br><small>${esc(customerTeams)}</small></div>`;
+  return '<div class="am-cell cond">문서에 자기 팀이<br>적힌 것만</div>';           // 내부업무
+}
+
+async function loadAccessMap(userId){
+  if(!_amUsersLoaded){                             // 계정 선택 목록 (처음 한 번)
+    _amUsersLoaded = true;
+    try {
+      const r = await fetch("/api/admin/users?size=100");
+      const d = await r.json();
+      const sel = document.getElementById("amUser");
+      (d.items || []).filter(u => u.is_active).forEach(u => {
+        const o = document.createElement("option");
+        o.value = u.user_id;
+        o.textContent = `${u.user_id} · ${u.user_name} · ${u.team_name} · ${u.is_admin ? "개인정보 담당자" : "Lv" + u.access_level}`;
+        sel.appendChild(o);
+      });
+    } catch(e){ _amUsersLoaded = false; }
+  }
+  let d;
+  try {
+    const r = await fetch("/api/admin/access-map" + (userId ? "?user_id=" + encodeURIComponent(userId) : ""));
+    d = await r.json();
+    if(!r.ok) throw new Error(d.detail || "불러오기 실패");
+  } catch(e){
+    document.getElementById("amGrid").innerHTML = `<div class="am-empty">${esc(e.message)}</div>`;
+    return;
+  }
+  const c = d.counts, ct = d.customer_teams.map(t => t.team_name).join("·");
+  document.getElementById("amStats").innerHTML = [
+    ["Lv0 · 전 직원", c.lv0, "공개 문서"],
+    ["Lv1 · 업무 담당자", c.lv1_base, "고객 업무 팀 기준 + 자기 팀 내부 문서"],
+    ["Lv2 · 팀장", c.lv2, "직원개인·미등록 제외"],
+    ["개인정보 담당자", c.admin, `전체 ${d.total_docs}건`],
+  ].map(([l, v, s]) => `<div class="am-stat"><div class="l">${l}</div><div class="v">${v.toLocaleString()}<small>건</small></div><div class="l">${s}</div></div>`).join("");
+
+  const u = d.user;
+  document.getElementById("amUserLegend").hidden = !u;
+  document.getElementById("amUserBar").innerHTML = u ? `<div class="am-userbar">
+      <b>${esc(u.user_id)} ${esc(u.user_name)}</b> · ${esc(u.team_name)} · ${u.is_admin ? "개인정보 담당자" : "Lv" + u.access_level}
+      ${u.access_level === 1 && !u.is_admin ? (u.customer_team ? ' · <span class="am-tag">고객 업무 팀</span>' : ' · <span class="am-tag off">고객 업무 팀 아님</span>') : ""}
+      → <b>문서 ${u.visible.toLocaleString()}건</b>을 볼 수 있어요 <span class="am-muted">(전체 ${d.total_docs}건)</span></div>` : "";
+
+  const userCol = !u ? null : u.is_admin ? "admin" : ["lv0", "lv1", "lv2"][u.access_level];
+  const head = '<div></div>' + AM_COLS.map(([k, a, b]) => `<div class="am-colhead${k === userCol ? " me" : ""}"><b>${a}</b>${b}</div>`).join("");
+  const rows = d.categories.filter(g => g.category !== "미등록" || g.doc_types.length).map((g, gi) => {
+    const chips = g.doc_types.map((t, i) => {
+      const vis = u ? (t.visible > 0 ? `<b class="am-vis">✓</b>` : "") : "";
+      const cnt = u ? `${t.visible}/${t.docs}` : `${t.docs}`;
+      const hideCls = i >= 6 ? " am-more-item" : "";
+      return `<span class="am-chip${t.edited ? " edited" : ""}${u && !t.visible ? " dim" : ""}${hideCls}" title="${esc(t.doc_type)} · ${t.min_level == null ? "미등록" : "Lv" + t.min_level} · 문서 ${t.docs}건">${vis}${esc(t.doc_type)} <small>${cnt}</small></span>`;
+    }).join("");
+    const more = g.doc_types.length > 6 ? `<button class="am-more" onclick="this.parentElement.classList.toggle('open');this.textContent=this.parentElement.classList.contains('open')?'접기':'+${g.doc_types.length - 6}'">+${g.doc_types.length - 6}</button>` : "";
+    const catCls = g.category === "미등록" ? " unreg" : "";
+    return `<div class="am-cat${catCls}"><b>${esc(g.category)}</b> <span>${AM_CAT_DESC[g.category] || ""} · ${g.doc_types.length}종</span>
+        <div class="am-chips">${chips}${more}</div></div>`
+      + AM_COLS.map(([k]) => `<div class="am-cwrap${k === userCol ? " me" : ""}">${amCell(g.category, k, ct)}</div>`).join("");
+  }).join("");
+  document.getElementById("amGrid").innerHTML = head + rows;
+}
+
+
+let _dtLogPage = 1;
+async function loadDocTypeLog(page){              // 변경 기록 (최근 순, 30건씩)
+  try {
+    const d = await dtFetch(`/api/admin/doc-type-policy/log?page=${page}&size=10`);
+    _dtLogPage = page;
+    const body = document.getElementById("dtLogBody");
+    const html = d.items.map(r => `<tr><td>${r.at ? fmtTime(r.at) : ""}</td><td>${esc(r.user_id || "")}</td>
+        <td><span class="dt-act dt-act-${esc(r.action.split(" ")[0])}">${esc(r.action)}</span></td>
+        <td><b>${esc(r.doc_type || "")}</b></td><td>${esc(r.change || "")}</td>
+        <td class="dt-why">${esc(r.reason || "")}</td><td>v${r.policy_version ?? ""}</td></tr>`).join("");
+    if(page === 1) body.innerHTML = html || '<tr><td colspan="7" style="text-align:center;color:var(--ink2);padding:24px">아직 기록이 없어요</td></tr>';
+    else body.insertAdjacentHTML("beforeend", html);
+    document.getElementById("dtLogCount").textContent = d.total ? `${d.total}건` : "";
+    document.getElementById("dtLogMore").hidden = page * d.size >= d.total;
+  } catch(e){
+    document.getElementById("dtLogBody").innerHTML = `<tr><td colspan="7" style="color:var(--ink-red);padding:16px">${esc(e.message)}</td></tr>`;
+  }
+}
+
+async function dtHold(i){
+  const u = _dt.unregistered[i];
+  const why = document.getElementById("dtn" + i + "_why").value.trim() || prompt(`${u.doc_type} — 보류할까요? 문서는 지우지 않고 개인정보 담당자만 보는 상태로 둬요.\n보류 이유를 적어 주세요.`);
+  if(why === null) return;
+  if(!why.trim()){ showAdminToast("보류 이유를 적어 주세요.", "fail"); return; }
+  try {
+    await dtFetch("/api/admin/doc-type-policy/hold", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({doc_type: u.doc_type, note: why.trim()})});
+    showAdminToast(`${u.doc_type}: 보류했어요`, "ok");
+    await loadDocTypes(); loadDocTypeAlert();
+  } catch(e){ showAdminToast(e.message, "fail"); }
+}
+
+async function dtUnhold(doc_type){
+  const why = prompt(`${doc_type} — 보류를 풀까요? 다시 '새 문서 종류' 목록에 나와요.\n이유를 적어 주세요.`);
+  if(why === null) return;
+  if(!why.trim()){ showAdminToast("이유를 적어 주세요.", "fail"); return; }
+  try {
+    await dtFetch("/api/admin/doc-type-policy/unhold", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({doc_type, note: why.trim()})});
+    showAdminToast(`${doc_type}: 보류를 풀었어요`, "ok");
     await loadDocTypes(); loadDocTypeAlert();
   } catch(e){ showAdminToast(e.message, "fail"); }
 }
