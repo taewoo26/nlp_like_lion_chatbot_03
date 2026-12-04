@@ -38,6 +38,7 @@
 - 결과의 ms 는 재검사에 걸린 시간(탐지·토큰화, 밀리초)이다. 서버 터미널 로그와 starter.chat 출력에만 쓰고 query_log 에는 넣지 않는다.
 - RECHECK=off 면 건너뛴다(결과 None). 테스트 기본값(tests/conftest.py)이며 비교 실험용이다.
 """
+import logging
 import re
 import time
 from collections import Counter
@@ -46,6 +47,8 @@ from functools import lru_cache
 from detection.extra_rules import EMPTY_NAME_VALUES, FORM_LABELS, KIN_EVENTS, ROLE_WORDS
 
 from . import config, pii_pipeline
+
+log = logging.getLogger(__name__)
 from .address import region_bounds
 
 SNIPPET_CHARS = 180      # 화면·API 로 나가는 문서 조각 길이 (service/app.py 가 그대로 내보냄)
@@ -91,6 +94,7 @@ def _policy():
 
 @lru_cache(maxsize=None)
 def _detector(policy):
+    log.info("재검사 탐지기 로딩: policy=%s", policy)
     if policy == "veil_ex":
         from detection.veil_ex import VeilExDetector
         base = pii_pipeline._detector()
@@ -119,10 +123,13 @@ def find(text):
     spans = [{"label": s.label, "start": s.start, "end": s.end} for s in _detector(_policy()).detect(scan)]
     spans = pii_pipeline.drop_region_names(scan, spans)
     protected = [m.span() for m in _PROTECTED.finditer(text)]
-    return [s for s in spans
-            if not any(s["start"] < e and b < s["end"] for b, e in protected)
-            and not (s["label"] == "address" and _region_only(text, s))
-            and not (s["label"] == "person" and text[s["start"]:s["end"]].strip() in _NOT_NAME_WORDS)]
+    result = [s for s in spans
+              if not any(s["start"] < e and b < s["end"] for b, e in protected)
+              and not (s["label"] == "address" and _region_only(text, s))
+              and not (s["label"] == "person" and text[s["start"]:s["end"]].strip() in _NOT_NAME_WORDS)]
+    if result:
+        log.debug("재검사 적발: %d건 (라벨: %s)", len(result), dict(Counter(s["label"] for s in result)))
+    return result
 
 
 def cut(text, n):
@@ -154,6 +161,7 @@ def check(result, check_answer=True):
     반환: {"action", "labels", "detector"}. RECHECK=off 면 None (아무것도 바꾸지 않음, 조각은 default_snippets)."""
     if not enabled():
         return None
+    log.debug("출력 재검사 시작: check_answer=%s, 문서 %d건", check_answer, len(result.get("docs", [])))
     started = time.perf_counter()
     answer_spans = find(result.get("answer")) if check_answer else []
     windows = [window(d.get("masked_text")) for d in result["docs"]]
@@ -163,12 +171,14 @@ def check(result, check_answer=True):
         labels.update(s["label"] for s in spans)
 
     if labels.keys() & block_labels():
+        log.warning("재검사 차단: 적발 라벨=%s", dict(labels))
         result["answer"] = BLOCKED_MESSAGE
         for d in result["docs"]:
             d["snippet"] = d["masked_text"] = d["chunk_text"] = ""     # 문서 ID 는 남긴다 (query_log.returned_doc_ids 유지)
         return _summary("blocked", labels, started)
 
     if labels:
+        log.info("재검사 가림 처리: 적발 라벨=%s", dict(labels))
         action = "masked"
         if answer_spans:
             result["answer"] = pii_pipeline.pseudonymize(result["answer"], answer_spans, strict=False)[0]
@@ -182,5 +192,6 @@ def check(result, check_answer=True):
 
 
 def _summary(action, labels, started):
-    return {"action": action, "labels": dict(labels), "detector": detector_name(),
-            "ms": int((time.perf_counter() - started) * 1000)}
+    ms = int((time.perf_counter() - started) * 1000)
+    log.debug("재검사 완료: action=%s, %dms", action, ms)
+    return {"action": action, "labels": dict(labels), "detector": detector_name(), "ms": ms}

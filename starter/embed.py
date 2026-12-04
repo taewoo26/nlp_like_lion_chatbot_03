@@ -19,6 +19,7 @@ API 설정 (.env)
 """
 import hashlib
 import json
+import logging
 import re
 import time
 from functools import lru_cache
@@ -27,6 +28,8 @@ import numpy as np
 import requests
 
 from . import config
+
+log = logging.getLogger(__name__)
 
 _RETRY_STATUS = {429, 500, 502, 503, 504}   # 속도 제한·일시 오류만 재시도
 _MAX_RETRY = 8
@@ -77,6 +80,8 @@ def _load_cache():
                 if line.strip():
                     row = json.loads(line)
                     _cache[row["k"]] = row["v"]
+        if _cache:
+            log.debug("임베딩 캐시 로드: %d건", len(_cache))
     return _cache
 
 
@@ -110,7 +115,7 @@ def _post(payload):
         r = requests.post(url, headers=headers, json=payload, timeout=60)
         if r.status_code in _RETRY_STATUS and attempt < _MAX_RETRY:
             wait = _wait_time(r, attempt)
-            print(f"  임베딩 API {r.status_code} → {wait:.0f}초 후 재시도 ({attempt + 1}/{_MAX_RETRY})", flush=True)
+            log.warning("임베딩 API %d → %.0f초 후 재시도 (%d/%d)", r.status_code, wait, attempt + 1, _MAX_RETRY)
             time.sleep(wait)
             continue
         if not r.ok:
@@ -140,7 +145,7 @@ def _api(texts):
     keys = [_cache_key(t) for t in texts]
     todo = [i for i, k in enumerate(keys) if k not in cache]
     if len(todo) > 20:
-        print(f"  임베딩 API 요청 {len(todo)}건 (캐시 {len(texts) - len(todo)}건 재사용)", flush=True)
+        log.info("임베딩 API 요청 %d건 (캐시 %d건 재사용)", len(todo), len(texts) - len(todo))
     fresh = {}
     for n in range(0, len(todo), size):
         idx = todo[n:n + size]
@@ -150,7 +155,7 @@ def _api(texts):
                 _save_cache(keys[i], vec)
         done = n + len(idx)
         if len(todo) > 20 and (done % 50 < len(idx) or done == len(todo)):
-            print(f"  … {done}/{len(todo)}", flush=True)
+            log.debug("임베딩 진행: %d/%d", done, len(todo))
     out = [np.array(fresh.get(k, cache.get(k)), dtype=np.float32) for k in keys]
     bad = {len(v) for v in out} - {config.EMBED_DIM}
     if bad:
@@ -167,7 +172,10 @@ def _e5_model():
         full = config.ROOT / path
         if not full.exists():
             raise RuntimeError(f"임베딩 모델 폴더가 없습니다: {full} (hf download 로 먼저 받으세요)")
+        log.info("로컬 e5 모델 로딩 시작: %s", path)
+        t0 = time.perf_counter()
         _st_model = SentenceTransformer(str(full), device="cpu")
+        log.info("로컬 e5 모델 로딩 완료: %.1fs", time.perf_counter() - t0)
     return _st_model
 
 
@@ -184,6 +192,7 @@ def _e5(texts, kind):
 
 def embed(texts, kind="passage"):
     """kind: 문서는 "passage"(기본), 검색 질의는 "query". e5 에서만 접두어가 달라지고 나머지는 무시."""
+    log.debug("embed: provider=%s, texts=%d, kind=%s", config.EMBED_PROVIDER, len(texts), kind)
     if config.EMBED_PROVIDER == "api":
         return _api(texts)
     if config.EMBED_PROVIDER == "e5":
