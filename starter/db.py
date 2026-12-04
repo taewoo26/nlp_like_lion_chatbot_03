@@ -54,6 +54,7 @@ def ingest_conn():
     dsn = config.env("INGEST_DSN")
     if not dsn:
         raise ValueError("PERSON_DICT=on 적재에는 INGEST_DSN을 설정하세요 (app_ingest 계정).")
+    log.debug("적재 DB 연결 (app_ingest)")
     conn = psycopg.connect(dsn, autocommit=False, connect_timeout=5)
     register_vector(conn)
     return conn
@@ -64,6 +65,7 @@ def reset_conn():
     dsn = config.env('RESET_DSN')
     if not dsn:
         raise ValueError('--reset(PERSON_DICT on/off 공통)에는 RESET_DSN을 설정하세요 (app_reset 계정).')
+    log.info("초기화 DB 연결 (app_reset, TRUNCATE 권한)")
     conn = psycopg.connect(dsn, autocommit=False, connect_timeout=5)
     register_vector(conn)
     return conn
@@ -104,4 +106,5 @@ def active_key_version(cur):
     version, fingerprint = row
     if fingerprint and pii_pipeline.key_fingerprint(version) != fingerprint:
         raise RuntimeError(f"HMAC 키 {version}번이 DB 에 적힌 키와 다릅니다. .env 의 HMAC_KEY_V{version} 을 확인하세요.")
+    log.debug("활성 키 버전 확인: version=%d", version)
     return version

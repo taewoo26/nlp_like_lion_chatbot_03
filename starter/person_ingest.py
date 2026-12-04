@@ -6,8 +6,11 @@ person_info.doc_id(TEXT[])에는 [문서 ID] 1개를 저장하고, 통일된 reg
 전체 재적재(--reset)는 token_map 까지 비운다(app_reset 계정).
 """
 import json
+import logging
 
 from . import config, db, pii_pipeline
+
+log = logging.getLogger(__name__)
 from .person_candidates import build_doc_candidates
 from .person_resolve import PersonResolver, check_look_up, check_rows, creation_key, next_created_at
 from .roles import load_rules
@@ -37,6 +40,7 @@ def load_state(cur):
                 raise ValueError('판정 근거가 없는 기존 후보입니다.')
         reader.execute('SELECT token, label, normalized FROM vault.token_map')
         mapping = {r['token']: r for r in reader.fetchall()}
+    log.debug("DB 상태 로드: rows=%d, registry=%d, mapping=%d", len(rows), len(registry), len(mapping))
     return rows, registry, mapping
 
 
@@ -78,6 +82,7 @@ def prepare_candidates(docs, max_chars, rules, detected=None, source="pipeline")
         pseudo.append(result['pseudo'])
         for record in result['records']:
             collect_mapping(mapping, record)
+    log.debug("후보 준비: 문서 %d → 후보 %d, 링크 %d", len(docs), len(candidates), len(links))
     return chunks, mapping, pseudo, candidates, links
 
 
@@ -117,6 +122,8 @@ def save_resolution(cur, result):
     - DDL 에 merged_into 컬럼이 없으므로 통일돼 사라진 reg_id 는 reason.merged_into 에 남긴다.
     """
     lock_resolution(cur)
+    log.info("인물사전 저장: registry=%d, rows=%d, look_up=%d",
+             len(result['registry']), len(result['rows']), len(result['look_up']))
     # 최대 시각 조회와 INSERT는 같은 잠금을 커밋까지 유지한다.
     registry = [r for _, r in sorted(enumerate(result['registry']), key=lambda pair:
                 (0, creation_key(pair[1], 'reg_id')) if pair[1].get('created_at') else (1, pair[0]))]
@@ -192,10 +199,10 @@ def run(docs, args, pseudo_path):
             dup_in_existing = {r['doc_id'] for r in existing} & {d['id'] for d in docs}
             skip_ids = dup_in_db | dup_in_existing
             if skip_ids:
-                print(f"중복 문서 {len(skip_ids)}건 제외: {', '.join(sorted(skip_ids))}")
+                log.info("중복 문서 %d건 제외: %s", len(skip_ids), ", ".join(sorted(skip_ids)))
                 docs = [d for d in docs if d['id'] not in skip_ids]
             if not docs:
-                print("중복을 제외하면 적재할 문서가 없습니다.")
+                log.info("중복을 제외하면 적재할 문서가 없습니다.")
                 return
             check_embedding_model(cur)
         rules = load_rules(cur)
@@ -228,12 +235,13 @@ def run(docs, args, pseudo_path):
     report.write_text(json.dumps({'candidates': len(rows), 'resolved': sum(r['reg_id'] is not None for r in rows),
                                  'registry': len(result['registry']), 'look_up': len(result['look_up']),
                                  'review': result['review']}, ensure_ascii=False, indent=2), encoding='utf-8')
-    print(f"인물사전 적재 완료: 문서 {len(docs)}, 후보 {len(rows)}, 검색 연결 {len(result['look_up'])}")
-    print(f"판정 요약: {report}")
+    log.info("인물사전 적재 완료: 문서 %d, 후보 %d, 검색 연결 %d", len(docs), len(rows), len(result['look_up']))
+    log.info("판정 요약: %s", report)
 
 
 def rejudge():
     """저장된 후보의 근거만 재판정한다. 탐지·가명처리·임베딩 및 chunks 쓰기를 하지 않는다."""
+    log.info("인물사전 재판정 시작")
     with db.ingest_conn() as conn, conn.cursor() as cur:
         lock_resolution(cur)
         rows, registry, mapping = load_state(cur)
@@ -243,6 +251,7 @@ def rejudge():
         validate_resolution(cur, result, mapping)
         add_phone_tails(result['look_up'], mapping)   # 검증 뒤에 끝자리 토큰을 더한다
         save_resolution(cur, result)
+    log.info("인물사전 재판정 완료: 후보 %d, 검토 %d건", len(result['rows']), len(result['review']))
     return result
 
 

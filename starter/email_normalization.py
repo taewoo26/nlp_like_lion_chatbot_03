@@ -23,7 +23,8 @@ def normalize_email(value):
 
     parts = _AT.split(value, maxsplit=1)
     if len(parts) != 2:
-        raise ValueError('아직 지원하지 않는 이메일 표기')
+        #raise ValueError('아직 지원하지 않는 이메일 표기')
+        return value.strip()
     local, domain = (part.strip() for part in parts)
     if not _LOCAL.fullmatch(local):
         raise ValueError('아직 지원하지 않는 이메일 로컬 표기')

@@ -50,6 +50,8 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+log = logging.getLogger(__name__)
+
 import psycopg
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
@@ -60,6 +62,7 @@ from starlette.middleware.sessions import SessionMiddleware
 from policy.access_policy import load_policy
 from service import audit, auth
 from starter import clarify, chat, config, db, pii_pipeline
+from starter.log import setup_logging, set_request_id, rid_filter
 
 STATIC = Path(__file__).with_name("static")
 UI_STATE = {"answered": "found", "search_only": "nollm"}   # 그 밖의 state 는 화면에서 sorry
@@ -71,10 +74,12 @@ REVEAL_MINUTES = (0, 5, 15, 30)   # 원복·부분 공개 유지 시간 선택�
 
 @asynccontextmanager
 async def lifespan(_app):
-    fmt = logging.Formatter("%(levelname)-7s\t%(asctime)s\t%(message)s", datefmt="%Y-%m-%d %H:%M:%S")
+    setup_logging()
+    fmt = logging.Formatter("%(levelname)-7s\t%(asctime)s\t[%(name)s]\t[%(request_id)s]\t%(message)s", datefmt="%Y-%m-%d %H:%M:%S")
     for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
         for h in logging.getLogger(name).handlers:
             h.setFormatter(fmt)
+            h.addFilter(rid_filter)
     if len(config.SESSION_SECRET) < MIN_SECRET_LENGTH:
         raise RuntimeError(
             ".env 의 SESSION_SECRET 이 없거나 너무 짧습니다(%d자 이상). 아래 명령으로 만들어 넣어 주세요:\n"
@@ -204,6 +209,7 @@ def login(body: Login, request: Request):      # 동기 함수: bcrypt 계산과
     except Exception as exc:                   # 비밀번호가 들어갈 수 있는 예외 메시지는 내보내지 않는다
         raise HTTPException(status_code=503, detail=f"로그인 처리 중 오류: {type(exc).__name__}") from None
     if not result.ok:
+        log.warning("로그인 실패: reason=%s", result.reason)
         return JSONResponse(status_code=LOGIN_STATUS[result.reason], content={
             "reason": result.reason, "message": LOGIN_MESSAGES[result.reason]})
     request.session.clear()                    # 이전 세션 값을 버리고 새로 시작
@@ -211,6 +217,7 @@ def login(body: Login, request: Request):      # 동기 함수: bcrypt 계산과
     request.session["user_id"] = result.user["user_id"]
     request.session["_user_cache"] = result.user
     request.session["_user_cached_at"] = time.time()
+    log.info("로그인 성공: user_id=%s level=%s", result.user["user_id"], result.user.get("access_level"))
     return {"user": result.user}
 
 
@@ -282,6 +289,7 @@ def verify_password(body: VerifyPassword, request: Request, user: dict = Depends
         "until": (time.time() + body.minutes * 60) if body.minutes else None,   # 끝나는 시각 (0 이면 로그아웃까지)
         "reason": reason,                                       # 복원 사유
     }
+    log.info("2차 인증 활성화: mode=%s minutes=%d", request.session["reveal"]["mode"], body.minutes)
     return {"ok": True, "reveal": _reveal_state(request)}
 
 
@@ -312,6 +320,7 @@ def restore_tokens(body: RestoreTokens, request: Request, user: dict = Depends(l
     except Exception as exc:                                # 기록 실패 포함: 기록 없는 복원은 하지 않는다
         _log_restore_error(body.request_id, exc)
         raise HTTPException(status_code=503, detail=f"복원 처리 중 오류: {type(exc).__name__}") from None
+    log.info("실명 복원: request_id=%s tokens=%d", body.request_id, len(token_map))
     return {"map": token_map}
 
 
@@ -335,6 +344,7 @@ def partial_tokens(body: RestoreTokens, request: Request, user: dict = Depends(l
     except Exception as exc:                                # 기록 실패 포함: 기록 없는 공개는 하지 않는다
         _log_restore_error(body.request_id, exc)
         raise HTTPException(status_code=503, detail=f"부분 공개 처리 중 오류: {type(exc).__name__}") from None
+    log.info("부분 공개: request_id=%s tokens=%d", body.request_id, len(token_map))
     return {"map": token_map}
 
 
@@ -440,6 +450,7 @@ def _doc_scope(user, category: str | None = None):
 @app.post("/api/chat")
 def ask(body: Ask, request: Request, user: dict = Depends(login_required)):
     request_id = audit.new_request_id()
+    set_request_id(request_id)
     started = time.perf_counter()
     prev = _previous_request(body.follow_up_of, user["user_id"])       # 직전 재질문 (본인 질문일 때만)
     context = _merge_context(prev)                                     # 이어받을 수 있으면 직전 가명 질문·토큰
@@ -493,6 +504,7 @@ def ask(body: Ask, request: Request, user: dict = Depends(login_required)):
             suggestions = [results[base + i] or s for i, s in enumerate(suggestions)]
             restored = True
 
+    log.info("질문 처리 완료: request_id=%s state=%s docs=%d latency_ms=%d", request_id, res["state"], len(docs), latency_ms)
     return {"request_id": request_id, "masked_query": masked_query, "query_tokens": res["query_tokens"],
             "docs": docs, "answer": answer_text, "state": _ui_state(res["state"]),
             "restored": restored,
@@ -1598,6 +1610,7 @@ def admin_user_update(user_id: str, body: _UserUpdateBody, user: dict = Depends(
         if not cur.fetchone():
             raise HTTPException(status_code=404, detail="사용자를 찾을 수 없습니다.")
         conn.commit()
+    log.info("사용자 변경: target=%s fields=%s", user_id, list(params.keys() - {"uid"}))
     return {"ok": True, "user_id": user_id}
 
 
@@ -1779,6 +1792,7 @@ async def admin_upload(
             conn.commit()
     except Exception:
         logging.exception("업로드 감사 로그 기록 실패 (job_id=%s)", job_id)
+    log.info("문서 업로드: job_id=%s docs=%d file=%s", job_id, len(documents), data_path.name)
     threading.Thread(
         target=_run_ingest_subprocess,
         args=(job_id, str(data_path)), daemon=True,
