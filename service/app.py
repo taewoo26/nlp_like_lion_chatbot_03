@@ -429,11 +429,12 @@ def _doc_scope(user, category: str | None = None):
     with db.search_conn() as conn, conn.cursor() as cur:
         cur.execute("SELECT doc_id, doc_type, teams FROM rag.doc_meta")
         rows = cur.fetchall()
-    cat_types = set(POLICY.doc_types_by_category(category)) if category else None
+    policy = doc_type_desk.current_policy(POLICY)   # yaml 정책 + 관리실 '문서 종류'에서 등록·수정한 값
+    cat_types = set(policy.doc_types_by_category(category)) if category else None
     if user.get("is_admin"):
         return [doc_id for doc_id, doc_type, _ in rows if doc_type in cat_types]
     return [doc_id for doc_id, doc_type, teams in rows
-            if POLICY.can_view_doc(user, doc_type, teams)
+            if policy.can_view_doc(user, doc_type, teams)
             and (cat_types is None or doc_type in cat_types)]
 
 
@@ -1849,6 +1850,8 @@ def admin_upload_history(
 # --- 인물 정리 탭 (로컬 실험: HTW-person-review) ---
 from service.person_desk import make_router as _make_person_desk_router   # 이름별 후보·식별자 붙이기 API
 app.include_router(_make_person_desk_router(admin_required))              # 관리자 권한 확인 함수를 넘겨 준다
+from service import doc_type_desk                                                 # 새 문서 종류 등록·수정·취소 (is_admin 전용)
+app.include_router(doc_type_desk.make_router(admin_required, POLICY))
 
 # ═══ HMAC 키 교체 (설계 문서 'HMAC 키 교체 설계안' 3단계). 작업 관리는 service/key_rotation.py ═══
 from service import key_rotation

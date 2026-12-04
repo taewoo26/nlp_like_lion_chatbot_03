@@ -48,7 +48,8 @@ function showPage(id){
   if(id === "feedback") loadFeedback(1);
   if(id === "detection-review") loadDetectionReview(1);
   if(id === "keys") loadKeys();
-  const sidebarId = (id === "upload") ? "docs" : id;
+  if(id === "doctypes") loadDocTypes();
+  const sidebarId = (id === "upload" || id === "doctypes") ? "docs" : id;   // 업로드·문서 종류는 문서 관리 아래 화면
   document.querySelectorAll(".sidebar nav a").forEach(a => {
     a.classList.toggle("active", a.getAttribute("href") === "#" + sidebarId);
   });
@@ -2369,6 +2370,7 @@ function toggleUserActive(userId, active, btn){
     const user = me.user;
     EMPLOYEE_ID = user.user_id;
     if(user.is_admin) document.getElementById("navKeys").hidden = false;   // 키 관리는 보안 관리자만 (서버도 확인)
+    if(user.is_admin){ document.getElementById("navDocTypes").hidden = false; IS_PRIVACY_ADMIN = true; loadDocTypeAlert(); }   // 문서 종류 관리도 개인정보 담당자만
     applyWatermark();
     DojangSession.start(me.session_remaining, {timerEl: document.getElementById("timer"), pillEl: document.getElementById("timerPill"), extendBtn: document.getElementById("extendBtn")});   // 서버 기준 남은 시간
     if(me.reveal && me.reveal.mode === "full" && me.reveal.reason) setRestoreModeUI(true);   // 새로고침 전에 켠 복원 모드가 남아 있으면 그대로
@@ -2697,3 +2699,152 @@ async function submitDrVerdict(token, verdict){
 applyNums();
 loadStats();
 loadDocs(1);
+
+
+/* ── 문서 종류 관리 (새 종류 등록·수정·취소, 개인정보 담당자 전용) ── */
+let IS_PRIVACY_ADMIN = false;                    // /api/me 에서 채움
+let _dt = null;                                  // 마지막으로 받은 목록
+let _dtEdit = null;                              // 수정 중인 등록 종류 이름
+const DT_LEVEL_NAME = {0: "Lv0 · 전 직원", 1: "Lv1 · 업무 담당자", 2: "Lv2 · 팀장"};
+const DT_CAT_HELP = {
+  "공개": "전 직원 공지·안내, 개인정보 없는 현황",
+  "고객업무": "고객 정보가 있거나 고객 업무 처리 기록 → 고객 업무 팀 Lv1부터",
+  "내부업무": "직원 간 업무·회의·보고 → Lv1은 문서에 자기 팀이 있을 때만",
+  "직원개인": "직원 개인의 인사·감사·비용 소명 → 개인정보 담당자만"
+};
+
+async function dtFetch(url, opts){
+  const res = await fetch(url, opts);
+  let data = {};
+  try { data = await res.json(); } catch(e){}
+  if(!res.ok) throw new Error(data.detail || ("요청 실패 (" + res.status + ")"));
+  return data;
+}
+
+async function loadDocTypeAlert(){              // 대시보드: 미등록 종류가 있으면 알림
+  if(!IS_PRIVACY_ADMIN) return;
+  try {
+    _dt = await dtFetch("/api/admin/doc-type-policy");
+    const el = document.getElementById("docTypeAlert");
+    const n = _dt.unregistered.length, docs = _dt.unregistered.reduce((a, u) => a + u.docs, 0);
+    el.hidden = !n;
+    const badge = document.getElementById("dtBadge");                         // 문서 관리의 '문서 종류 관리' 버튼에 미등록 수
+    if(badge){ badge.hidden = !n; badge.textContent = n; }
+    if(n) el.innerHTML = `<b>🗂️ 등록되지 않은 문서 종류 ${n}개</b> · 문서 ${docs}건이 개인정보 담당자에게만 보이는 상태예요. <span class="dt-go">확인하고 등록하기 →</span>`;
+  } catch(e){ /* 알림은 실패해도 조용히 넘어감 */ }
+}
+
+async function loadDocTypes(){
+  const notice = document.getElementById("dtNotice");
+  try {
+    _dt = await dtFetch("/api/admin/doc-type-policy");
+    notice.innerHTML = "";
+    renderDocTypes();
+  } catch(e){
+    notice.innerHTML = '<div class="process-note" style="color:var(--ink-red);margin:0 0 16px">' + esc(e.message) + '</div>';
+  }
+}
+
+function dtLevelOptions(cat, sel){              // 분류의 기본 레벨보다 낮은 레벨은 고를 수 없게
+  const base = (_dt.categories || {})[cat] ?? 0;
+  return [0, 1, 2].filter(l => l >= base)
+    .map(l => `<option value="${l}" ${l === sel ? "selected" : ""}>${DT_LEVEL_NAME[l]}</option>`).join("");
+}
+
+function dtCatOptions(sel){
+  return Object.keys(_dt.categories || {}).map(c => `<option ${c === sel ? "selected" : ""}>${c}</option>`).join("");
+}
+
+function dtCatChanged(selEl, levelId){          // 분류를 바꾸면 고를 수 있는 레벨도 다시
+  const lv = document.getElementById(levelId);
+  const cur = Number(lv.value);
+  lv.innerHTML = dtLevelOptions(selEl.value, Math.max(cur, (_dt.categories || {})[selEl.value] ?? 0));
+  const help = document.getElementById(levelId + "_help");
+  if(help) help.textContent = DT_CAT_HELP[selEl.value] || "";
+}
+
+function renderDocTypes(){
+  if(!_dt) return;
+  // 새 종류 카드
+  const nl = document.getElementById("dtNewList");
+  document.getElementById("dtNewCount").textContent = _dt.unregistered.length ? `${_dt.unregistered.length}개` : "";
+  nl.innerHTML = _dt.unregistered.length ? _dt.unregistered.map((u, i) => {
+    const id = "dtn" + i;
+    const prev = u.samples.map(s => `<div class="dt-sample"><b>${esc(s.doc_id)}</b><pre>${esc(s.preview)}${s.preview.length >= 300 ? "…" : ""}</pre></div>`).join("");
+    return `<div class="dt-card">
+      <div class="dt-card-head"><span class="dt-name">${esc(u.doc_type)}</span>
+        <span class="badge badge-wait">미등록</span>
+        <span class="dt-meta">문서 ${u.docs}건 · 첫 적재 ${u.first_at ? fmtTime(u.first_at) : "-"}</span></div>
+      <details class="dt-prev"><summary>예시 문서 ${u.samples.length}건 보기 (가명 본문)</summary>${prev || '<div class="dt-empty">예시가 없어요</div>'}</details>
+      <div class="dt-form">
+        <label>분류 <select id="${id}_cat" class="dt-input" onchange="dtCatChanged(this,'${id}_lv')">${dtCatOptions("고객업무")}</select></label>
+        <label>최소 레벨 <select id="${id}_lv" class="dt-input">${dtLevelOptions("고객업무", 1)}</select></label>
+        <label class="dt-grow">이유 <input id="${id}_why" class="dt-input" placeholder="예: 고객 해지 요청서 · 고객 정보 포함" maxlength="300"></label>
+        <button class="btn-primary" onclick="dtRegister(${i})">등록</button>
+      </div>
+      <div class="dt-cat-help" id="${id}_lv_help">${DT_CAT_HELP["고객업무"]}</div>
+    </div>`;
+  }).join("") : '<div class="dt-empty">✓ 모든 문서 종류가 정책에 등록되어 있어요.</div>';
+
+  // 등록된 종류 표
+  const q = (document.getElementById("dtFilter").value || "").trim();
+  const fc = document.getElementById("dtFilterCat").value;
+  const rows = _dt.registered.filter(r => (!q || r.doc_type.includes(q)) && (!fc || r.category === fc));
+  document.getElementById("dtRegCount").textContent = `${_dt.registered.length}개`;
+  document.getElementById("dtRegBody").innerHTML = rows.map(r => {
+    const key = esc(r.doc_type);
+    if(_dtEdit === r.doc_type){
+      return `<tr class="dt-editing"><td><b>${key}</b></td>
+        <td><select id="dte_cat" class="dt-input" onchange="dtCatChanged(this,'dte_lv')">${dtCatOptions(r.category)}</select></td>
+        <td><select id="dte_lv" class="dt-input">${dtLevelOptions(r.category, r.min_level)}</select></td>
+        <td>${r.docs}</td>
+        <td colspan="2"><div style="display:flex;gap:6px"><input id="dte_why" class="dt-input" placeholder="바꾸는 이유" maxlength="300">
+          <button class="btn-primary" style="padding:6px 12px" onclick="dtSaveEdit()">저장</button>
+          <button class="btn-reset" style="padding:6px 10px" onclick="_dtEdit=null;renderDocTypes()">닫기</button></div></td></tr>`;
+    }
+    const src = r.source === "관리자"
+      ? `<span class="badge badge-ok">관리자</span><div class="dt-by">${esc(r.updated_by || "")} · ${r.updated_at ? fmtTime(r.updated_at) : ""}</div>${r.rationale ? `<div class="dt-by" title="${esc(r.rationale)}">${esc(r.rationale.slice(0, 30))}</div>` : ""}`
+      : '<span class="badge" style="background:var(--bg2);color:var(--ink2)">기본</span>';
+    const cancel = r.source === "관리자"
+      ? `<button class="btn-resolve fail" onclick="dtCancel('${key}', ${r.in_base})">${r.in_base ? "기본값으로" : "등록 취소"}</button>` : "";
+    return `<tr><td><b>${key}</b></td><td>${esc(r.category || "-")}</td><td>${DT_LEVEL_NAME[r.min_level] || r.min_level}</td>
+      <td>${r.docs}</td><td>${src}</td>
+      <td><button class="btn-resolve ok" onclick="_dtEdit='${key}';renderDocTypes()">수정</button> ${cancel}</td></tr>`;
+  }).join("") || '<tr><td colspan="6" style="text-align:center;color:var(--ink2);padding:24px">조건에 맞는 종류가 없어요</td></tr>';
+}
+
+async function dtSave(doc_type, category, min_level, rationale){
+  if(!rationale){ showAdminToast("이유를 적어 주세요. 정책 변경 기록에 남아요.", "fail"); return false; }
+  try {
+    const r = await dtFetch("/api/admin/doc-type-policy", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({doc_type, category, min_level: Number(min_level), rationale})});
+    showAdminToast(r.changed ? `${doc_type}: ${category} · Lv${min_level} 로 저장했어요 (정책 v${r.policy_version})` : "바뀐 내용이 없어요.", "ok");
+    return true;
+  } catch(e){ showAdminToast(e.message, "fail"); return false; }
+}
+
+async function dtRegister(i){
+  const u = _dt.unregistered[i], id = "dtn" + i;
+  const ok = await dtSave(u.doc_type, document.getElementById(id + "_cat").value,
+                          document.getElementById(id + "_lv").value, document.getElementById(id + "_why").value.trim());
+  if(ok){ await loadDocTypes(); loadDocTypeAlert(); }
+}
+
+async function dtSaveEdit(){
+  const ok = await dtSave(_dtEdit, document.getElementById("dte_cat").value,
+                          document.getElementById("dte_lv").value, document.getElementById("dte_why").value.trim());
+  if(ok){ _dtEdit = null; await loadDocTypes(); }
+}
+
+async function dtCancel(doc_type, inBase){
+  const what = inBase ? "기본값(정책 파일 초기값)으로 되돌릴까요?" : "등록을 취소할까요? 이 종류의 문서는 다시 개인정보 담당자만 보게 돼요.";
+  const note = prompt(`${doc_type} — ${what}\n이유를 적어 주세요 (정책 변경 기록에 남아요).`);
+  if(note === null) return;
+  if(!note.trim()){ showAdminToast("이유를 적어야 취소할 수 있어요.", "fail"); return; }
+  try {
+    const r = await dtFetch("/api/admin/doc-type-policy/cancel", {method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({doc_type, note: note.trim()})});
+    showAdminToast(`${doc_type}: ${r.now} (정책 v${r.policy_version})`, "ok");
+    await loadDocTypes(); loadDocTypeAlert();
+  } catch(e){ showAdminToast(e.message, "fail"); }
+}
