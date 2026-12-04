@@ -33,7 +33,7 @@ import requests
 
 from . import clarify, config, recheck
 from .bm25 import extract_terms
-from .search import search, tag_masked
+from .search import mask_query, search, tag_masked
 
 SYSTEM = """당신은 금융사 사내 문서 검색 도우미입니다. 아래 규칙을 지켜 한국어로 답하세요.
 
@@ -334,8 +334,13 @@ def _answer(masked_q, q_tokens, docs, meta, history=None):
     history_msgs = []
     for h in (history or [])[-2:]:
         if h.get("query") and h.get("answer"):
-            history_msgs += [{"role": "user", "content": h["query"]},
-                             {"role": "assistant", "content": h["answer"]}]
+            # history 는 클라이언트가 보낸 값이라 믿지 않고 질문과 같은 가명처리기로 다시 가린다.
+            # 화면은 가명 값만 보내지만, API 로 restore:true 응답이나 실명을 넣어도 LLM 에 원문이 가지 않게 한다.
+            # 이미 가명인 글은 그대로 통과한다. 키는 호출한 쪽의 use_key(version) 을 따른다.
+            hq, _ = mask_query(h["query"])
+            ha, _ = mask_query(h["answer"])
+            history_msgs += [{"role": "user", "content": hq},
+                             {"role": "assistant", "content": ha}]
     payload = {"model": config.LLM_MODEL, "temperature": 0,
                "messages": [{"role": "system", "content": SYSTEM}]
                             + history_msgs
