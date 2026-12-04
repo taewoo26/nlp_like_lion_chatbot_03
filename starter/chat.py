@@ -263,6 +263,8 @@ def _answer_with_key(query, k, context, scope, history, lease):
             with pii_pipeline.use_key(version):
                 masked_q, q_tokens, docs, meta = search(query, k, conn, with_meta=True, **kw)
                 should_expand = (not meta.get("merged")
+                                 and not meta.get("ask_region")     # CLR-01 되묻기로 끝낼 질문은 확장하지 않는다 (확장 결과가 되묻기 판정을 덮어씀)
+                                 and not meta.get("empty_reason")   # CLR-03~06 원인이 정해진 0건도 확장하지 않는다 (조건을 뺀 다른 문서로 답하지 않게)
                                  and (not docs or meta.get("keyword_miss")))
                 if should_expand:
                     expanded = _expand_query(masked_q)

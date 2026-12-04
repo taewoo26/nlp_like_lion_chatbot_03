@@ -123,7 +123,9 @@ for _sido, _names in _ADMIN_DATA['regions'].items():
         if not _name.endswith('출장소'):                 # 시군구가 아닌 행정 출장소는 제외
             _SIGUNGU_OWNERS.setdefault(_name, set()).add(_sido)
 
-_REGION_JOSA = ('에서', '으로', '에', '로', '쪽', '의', '은', '는', '이', '가', '도')
+_REGION_JOSA = ('에서', '으로', '에', '로', '쪽', '의', '은', '는', '이', '가', '도',
+                '이에요', '예요', '에요', '입니다', '이요', '요')   # 되묻기 보충 답의 말끝 ('대구요', '부산이요', '강원도에요')
+                                                                 # clarify._TAIL 기준 + 구어 '에요'. 뗀 나머지가 지역 이름일 때만 뗀다
 
 
 def _clean_admin(name):
