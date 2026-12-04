@@ -83,7 +83,8 @@ async def lifespan(_app):
     yield
 
 
-app = FastAPI(title="도장곰 창구", lifespan=lifespan)
+app = FastAPI(title="도장곰 창구", lifespan=lifespan,
+              docs_url=None, redoc_url=None, openapi_url=None)   # API 문서(/docs·/redoc·/openapi.json)는 열지 않는다 (보안 점검 #6)
 # 쿠키는 브라우저를 닫으면 사라지는 세션 쿠키(max_age=None)이고 JavaScript에서 읽을 수 없다(HttpOnly).
 # 로컬은 http 라서 https_only=False. https 로 배포하면 True 로 바꾼다.
 app.add_middleware(SessionMiddleware, secret_key=config.SESSION_SECRET or secrets.token_urlsafe(32),
@@ -352,9 +353,8 @@ def partial_tokens(body: RestoreTokens, request: Request, user: dict = Depends(l
 
 
 @app.get("/api/health")
-def health():
-    return {"ok": True, "llm": bool(config.LLM_API_KEY), "embed": config.EMBED_PROVIDER,
-            "search_mode": (config.env("SEARCH_MODE", "and") or "and")}
+def health(user: dict = Depends(login_required)):           # 로그인 필요, 설정 정보는 내보내지 않는다 (보안 점검 #11)
+    return {"ok": True, "llm": bool(config.LLM_API_KEY)}     # llm: 채팅 화면의 'LLM 키 없음' 표시용
 
 
 _TOKEN_RE = re.compile(r"<[A-Z_]+_[0-9A-Za-z]+>")
