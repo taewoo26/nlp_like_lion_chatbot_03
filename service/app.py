@@ -91,9 +91,10 @@ async def lifespan(_app):
 app = FastAPI(title="도장곰 창구", lifespan=lifespan,
               docs_url=None, redoc_url=None, openapi_url=None)   # API 문서(/docs·/redoc·/openapi.json)는 열지 않는다 (보안 점검 #6)
 # 쿠키는 브라우저를 닫으면 사라지는 세션 쿠키(max_age=None)이고 JavaScript에서 읽을 수 없다(HttpOnly).
-# 로컬은 http 라서 https_only=False. https 로 배포하면 True 로 바꾼다.
+# 로컬은 http 라서 기본 off. https 로 배포한 서버는 .env 에 HTTPS_ONLY=1 → 쿠키에 Secure 가 붙어 http 로는 보내지 않는다.
+HTTPS_ONLY = config.env("HTTPS_ONLY", "0").strip().lower() in ("1", "true", "on", "yes")
 app.add_middleware(SessionMiddleware, secret_key=config.SESSION_SECRET or secrets.token_urlsafe(32),
-                   session_cookie="dojang_session", max_age=None, same_site="lax", https_only=False)
+                   session_cookie="dojang_session", max_age=None, same_site="lax", https_only=HTTPS_ONLY)
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 LOGIN_MESSAGES = {

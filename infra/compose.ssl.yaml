@@ -1,0 +1,14 @@
+# DB 서버(EC2 B) 전용: Postgres 연결 암호화(TLS). 로컬 개발에서는 쓰지 않는다.
+# 사용: docker compose ... -f infra/compose.yaml -f infra/compose.ssl.yaml up -d --wait
+#   (02_b_reset_db.sh·05_b_backup_db.sh 는 certs/db.key 가 있으면 자동으로 붙인다)
+# 준비: certs/db.crt·db.key (scripts/make_certs.sh), sudo chown 999:999 certs/db.*, chmod 600 certs/db.key
+# 자세한 순서: infra/https_setup.md
+services:
+  db:
+    command: >
+      postgres -c ssl=on
+               -c ssl_cert_file=/certs/db.crt
+               -c ssl_key_file=/certs/db.key
+    volumes:
+      - ../certs/db.crt:/certs/db.crt:ro
+      - ../certs/db.key:/certs/db.key:ro

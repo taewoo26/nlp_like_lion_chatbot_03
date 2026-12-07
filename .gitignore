@@ -48,3 +48,6 @@ Thumbs.db
 /tests/
 /docs/
 /results/
+
+# HTTPS·DB 인증서 (infra/https_setup.md). 키·인증서는 Git에 올리지 않는다
+certs/

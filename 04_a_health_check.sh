@@ -6,7 +6,13 @@
 set -uo pipefail
 
 APP_HOST="${APP_HOST:-127.0.0.1}"
-APP_PORT="${APP_PORT:-8000}"
+# certs/app.crt 가 있으면 HTTPS(8443)로, CA로 인증서까지 검증해서 확인한다
+CERT_DIR="$(cd "$(dirname "$0")" && pwd)/certs"
+if [[ -f "$CERT_DIR/app.crt" && -f "$CERT_DIR/ca.crt" ]]; then
+    APP_SCHEME="https"; APP_PORT="${APP_PORT:-8443}"; CURL_TLS=(--cacert "$CERT_DIR/ca.crt")
+else
+    APP_SCHEME="http"; APP_PORT="${APP_PORT:-8000}"; CURL_TLS=()
+fi
 DB_HOST="${DB_HOST:-}"
 DB_PORT="${DB_PORT:-5432}"
 
@@ -32,12 +38,12 @@ echo "=========================================="
 # 1. 웹서버
 echo ""
 echo "--- 웹서버 ---"
-if curl -sf "http://${APP_HOST}:${APP_PORT}/api/health" > /dev/null 2>&1; then
-    HEALTH=$(curl -sf "http://${APP_HOST}:${APP_PORT}/api/health")
+if curl -sf ${CURL_TLS[@]+"${CURL_TLS[@]}"} "${APP_SCHEME}://${APP_HOST}:${APP_PORT}/api/health" > /dev/null 2>&1; then
+    HEALTH=$(curl -sf ${CURL_TLS[@]+"${CURL_TLS[@]}"} "${APP_SCHEME}://${APP_HOST}:${APP_PORT}/api/health")
     check "웹서버 응답" "OK"
     echo "         $HEALTH"
 else
-    check "웹서버 응답" "http://${APP_HOST}:${APP_PORT} 연결 실패"
+    check "웹서버 응답" "${APP_SCHEME}://${APP_HOST}:${APP_PORT} 연결 실패"
 fi
 
 if pgrep -f "uvicorn service.app:app" > /dev/null; then
