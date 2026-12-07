@@ -80,13 +80,37 @@
         </div>
       </div>
 
-      <div class="act-head"><h3>사용 현황</h3><small id="actUpdated">불러오는 중…</small></div>
-      <div class="kpis">
-        <div class="kpi"><div class="k"><span class="live-dot"></span>지금 접속 중</div><div class="v" id="kpiOnline">-<small>명</small></div><div class="s" id="kpiOnlineSub">최근 5분 안에 활동</div></div>
-        <div class="kpi"><div class="k">오늘 질의</div><div class="v" id="kpiQueries">-<small>건</small></div><div class="s">챗봇에 들어온 질문</div></div>
-        <div class="kpi"><div class="k">오늘 사용한 사람</div><div class="v" id="kpiUsers">-<small>명</small></div><div class="s">질문한 사번 수</div></div>
-        <div class="kpi"><div class="k">오늘 원문 복원</div><div class="v" id="kpiRestores">-<small>건</small></div><div class="s">사유와 함께 감사 로그에 남은 수</div></div>
+      <div class="act-head"><h3>창구 한눈에</h3><small id="actUpdated">불러오는 중…</small></div>
+      <div class="hv-cards">                                                          <!-- 오늘 숫자 + 어제 대비 -->
+        <div class="hv-card"><div class="k">오늘 질의</div><div class="v" id="kpiQueries">-<small>건</small></div><div class="d" id="dQueries"></div></div>
+        <div class="hv-card"><div class="k">오늘 사용한 사람</div><div class="v" id="kpiUsers">-<small>명</small></div><div class="d" id="dUsers"></div></div>
+        <div class="hv-card"><div class="k">오늘 원문 복원</div><div class="v" id="kpiRestores">-<small>건</small></div><div class="d" id="dRestores"></div></div>
+        <div class="hv-card live"><div class="k"><span class="live-dot"></span>지금 접속 중</div><div class="v" id="kpiOnline">-<small>명</small></div><div class="d"><span class="hv-sub" id="kpiOnlineSub">최근 5분 안에 활동</span></div></div>
       </div>
+      <div class="hv-row">
+        <div class="hv-panel">                                                        <!-- 요일별 질의 (빗금 막대) -->
+          <div class="hv-ph"><div><h4>요일별 질의</h4><div class="cap">최근 7일 · 오늘은 진하게</div></div>
+            <div class="hv-total"><b id="hvWeekTotal">-</b><span id="hvWeekDelta"></span></div></div>
+          <div id="hvWeek" class="hv-week"></div>
+        </div>
+        <div class="hv-panel">                                                        <!-- 답변 결과 도넛 -->
+          <div class="hv-ph"><div><h4>답변 결과</h4><div class="cap">최근 7일 질문이 어떻게 끝났는지</div></div></div>
+          <div class="hv-donut-wrap"><div id="hvDonut"></div><div id="hvLegend" class="hv-legend"></div></div>
+        </div>
+      </div>
+      <div class="hv-row hv-row2">
+        <div class="hv-panel hv-tilt-l">                                              <!-- 최근 원문 복원 -->
+          <div class="hv-ph"><div><h4>최근 원문 복원</h4><div class="cap">누가 · 언제 · 무엇을 · 왜</div></div>
+            <a class="link" href="#logs">감사 로그 →</a></div>
+          <div id="hvRestores" class="hv-list"><div class="hv-empty">불러오는 중…</div></div>
+        </div>
+        <div class="hv-panel hv-tilt-r">                                              <!-- 처리할 일 -->
+          <div class="hv-ph"><div><h4>처리할 일</h4><div class="cap">눌러서 바로 이동</div></div></div>
+          <div id="hvTodo" class="hv-list"><div class="hv-empty">불러오는 중…</div></div>
+        </div>
+      </div>
+
+      <div class="act-head"><h3>최근 14일 추이</h3><small>질의 · 적재 · 문서 종류</small></div>
       <div class="charts">
         <div class="chart-card"><h4>최근 14일 질의 수</h4><div class="cap">하루에 챗봇에 들어온 질문 수</div><div id="chartQueries"></div></div>
         <div class="chart-card"><h4>오늘 시간대별 질의</h4><div class="cap">0시 ~ 23시</div><div id="chartHours"></div></div>
@@ -116,7 +140,7 @@
       <div class="act-head"><h3>검수 · 피드백</h3><small>숫자는 '남은 건수 보기'를 눌러야 보여요</small></div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:20px">
         <div class="review-banner" style="cursor:pointer" onclick="showTokenReview()">
-          <div class="label">인물 검수 진행률</div>
+          <div class="label">인물 정리 진행률</div>
           <div class="value" id="reviewCount">-<small>%</small></div>
           <div class="bar"><i id="reviewBar" style="width:0"></i></div>
           <div class="sub" id="reviewSub">조회 중…</div>
@@ -272,8 +296,7 @@
       <div style="display:flex;gap:4px;margin-bottom:20px">
         <button class="log-tab active" onclick="switchTokenTab('search',this)">토큰 검색</button>
         <button class="log-tab" onclick="switchTokenTab('person',this)">인물 사전</button>
-        <button class="log-tab" onclick="switchTokenTab('review',this)">인물 검수 <b id="reviewTotal" style="font-size:11px;margin-left:2px">-</b></button>
-        <button class="log-tab" onclick="switchTokenTab('desk',this)">인물 정리 <b style="font-size:11px;margin-left:2px">실험</b></button>
+        <button class="log-tab" onclick="switchTokenTab('desk',this)">인물 정리 <b class="tab-count" id="deskTabCount" hidden></b></button>
         <button class="log-tab" onclick="switchTokenTab('history',this)">정리 기록</button>
       </div>
 
@@ -314,6 +337,19 @@
 
       <!-- 인물 사전 -->
       <div id="tokenTab-person" style="display:none">
+        <div id="psDash" class="ps-dash">                                              <!-- 인물 사전 한눈에 (숫자만, 이름 없음) -->
+          <div class="hv-cards" id="psCards"></div>
+          <div class="ps-desk" id="psDesk" hidden onclick="switchTokenTab('desk', null)"></div>
+          <div class="hv-panel">
+            <div class="hv-ph"><div><h4>부서별 인물</h4><div class="cap" id="psDeptCap">같은 사람은 한 번만 셉니다</div></div>
+              <div class="ps-seg" id="psSeg">
+                <button class="on" data-k="by_dept" onclick="psMode(this)">이름 옆 부서</button>
+                <button data-k="by_team" onclick="psMode(this)">문서 담당 팀</button>
+              </div></div>
+            <div class="ps-legend" id="psLegend"></div>
+            <div id="psDept"></div>
+          </div>
+        </div>
         <div class="filter-bar">
           <div class="filter-group">
             <label>인물 검색</label>
@@ -351,40 +387,6 @@
         <div class="pagination" id="personPagination"></div>
       </div>
 
-      <!-- 인물 검수 -->
-      <div id="tokenTab-review" style="display:none">
-        <div class="filter-bar">
-          <div class="filter-group">
-            <label>이름 또는 문서 ID</label>
-            <input type="text" id="reviewSearchInput" placeholder="예: 김하늘 또는 TEST001" style="min-width:200px">
-          </div>
-          <div class="filter-group">
-            <label>검수 상태</label>
-            <select id="filterReviewStatus">
-              <option value="">전체</option>
-              <option value="pending">미결</option>
-              <option value="unresolved">미해결</option>
-              <option value="resolved">해결</option>
-            </select>
-          </div>
-          <div class="filter-group">
-            <label for="reviewSort">정렬</label>
-            <select id="reviewSort" onchange="loadReviews(1)"><option value="priority">처리할 것 먼저</option><option value="name">이름 가나다순</option><option value="doc">문서 ID순</option><option value="recent">최근 적재순</option></select>
-          </div>
-          <button class="btn-primary" onclick="loadReviews(1)">조회</button>
-          <button class="btn-reset" onclick="resetReviewFilter()">초기화</button>
-        </div>
-
-        <div class="result-count" id="reviewResultCount"></div>
-        <table class="data-table" id="reviewTable">
-          <thead>
-            <tr><th style="width:28px"></th><th>이름</th><th>역할</th><th>문서 ID</th><th>판정</th><th>상태</th><th>검수 처리</th></tr>
-          </thead>
-          <tbody id="reviewBody"></tbody>
-        </table>
-        <div class="pagination" id="reviewPagination"></div>
-      </div>
-
       <!-- 정리 기록 (로컬 실험): 인물 정리에서 내린 결정 보기·취소 -->
       <div id="tokenTab-history" style="display:none">
         <div class="filter-bar">
@@ -413,7 +415,15 @@
 
       <!-- 인물 정리 (로컬 실험) -->
       <div id="tokenTab-desk" style="display:none">
-        <div class="desk">
+        <div class="pq-top">                                                          <!-- 인물 정리: 모드 전환 -->
+          <div class="pq-progress" id="pqProgress"></div>
+          <div class="ps-seg" id="pqMode">
+            <button class="on" data-m="easy" onclick="pqSetMode('easy')">쉬운 모드</button>
+            <button data-m="detail" onclick="pqSetMode('detail')">자세히 모드</button>
+          </div>
+        </div>
+        <div id="pqEasy" class="pq"></div>                                            <!-- 쉬운 모드: 질문 하나씩 -->
+        <div class="desk" id="deskDetail" hidden>
           <div class="desk-left">
             <div class="filter-group">
               <label for="deskFilter">이름 찾기</label>
@@ -584,6 +594,24 @@
 
       <!-- 질의 로그 -->
       <div id="logTab-query">
+        <section class="rs" id="qsDash" aria-label="질문 결과와 막힌 이유">               <!-- 질문이 어떻게 끝났는지 (ECharts) -->
+          <div class="rs-head">
+            <div><h3>질문 결과 · 막힌 이유</h3><p>챗봇이 바로 답했는지, 못 했다면 왜인지</p></div>
+            <div class="ps-seg" id="qsSeg">
+              <button data-d="7" onclick="qsPeriod(this)">7일</button>
+              <button data-d="30" class="on" onclick="qsPeriod(this)">30일</button>
+              <button data-d="90" onclick="qsPeriod(this)">90일</button>
+            </div>
+          </div>
+          <div class="rs-kpis" id="qsKpis"></div>
+          <div class="rs-grid">
+            <div class="rs-card rs-wide"><div class="rs-ch"><h4>날짜별 결과</h4><span>한국 시간 · 하루 단위</span></div><div class="rs-chart" id="qsDay" style="height:230px"></div></div>
+            <div class="rs-card"><div class="rs-ch"><h4>막힌 이유</h4><span>재질문 정의서 CLR 번호 기준</span></div><div class="rs-chart" id="qsWhy" style="height:330px"></div></div>
+            <div class="rs-card"><div class="rs-ch"><h4>되묻기 뒤에 어떻게 됐나</h4><span>같은 사람이 이어서 보충 질문한 경우</span></div><div class="rs-chart" id="qsFollow" style="height:150px"></div>
+              <div class="rs-ch" style="margin-top:10px"><h4>레벨별 결과</h4><span>100% 기준</span></div><div class="rs-chart" id="qsLevel" style="height:150px"></div></div>
+            <div class="rs-card rs-wide"><div class="rs-ch"><h4>최근 막힌 질문</h4><span>가명 처리된 질문만 보여요 · 원문은 질의 로그에서 복원</span></div><div id="qsRecent" class="qs-recent"></div></div>
+          </div>
+        </section>
         <div class="filter-bar">
           <div class="filter-group">
             <label>사용자 ID</label>
@@ -622,6 +650,24 @@
 
       <!-- 복원 로그 -->
       <div id="logTab-restore" style="display:none">
+        <section class="rs" id="rsDash" aria-label="원문 복원 현황">                    <!-- 원문 복원 현황 (ECharts) -->
+          <div class="rs-head">
+            <div><h3>원문 복원 현황</h3><p>누가 · 언제 · 어떤 정보를 · 왜 원문으로 봤는지</p></div>
+            <div class="ps-seg" id="rsSeg">
+              <button data-d="7" onclick="rsPeriod(this)">7일</button>
+              <button data-d="30" class="on" onclick="rsPeriod(this)">30일</button>
+              <button data-d="90" onclick="rsPeriod(this)">90일</button>
+            </div>
+          </div>
+          <div class="rs-kpis" id="rsKpis"></div>
+          <div class="rs-grid">
+            <div class="rs-card rs-wide"><div class="rs-ch"><h4>날짜별 복원</h4><span>한국 시간 · 하루 단위</span></div><div class="rs-chart" id="rsDay" style="height:220px"></div></div>
+            <div class="rs-card rs-wide2"><div class="rs-ch"><h4>요일 × 시간</h4><span>초록 테두리 = 업무 시간 (평일 9~18시) · 밖은 업무 시간 외</span></div><div class="rs-chart" id="rsHeat" style="height:250px"></div></div>
+            <div class="rs-card"><div class="rs-ch"><h4>많이 복원한 사람</h4><span>상위 8명</span></div><div class="rs-chart" id="rsUser" style="height:250px"></div></div>
+            <div class="rs-card"><div class="rs-ch"><h4>복원 사유</h4><span>사유 선택지 기준</span></div><div class="rs-chart" id="rsReason" style="height:230px"></div></div>
+            <div class="rs-card"><div class="rs-ch"><h4>복원한 정보 종류</h4><span>이름 · 전화 · 주민번호 …</span></div><div class="rs-chart" id="rsLabel" style="height:230px"></div></div>
+          </div>
+        </section>
         <div class="filter-bar">
           <div class="filter-group">
             <label>사용자 ID</label>
@@ -889,6 +935,7 @@
 </div>
 
 <script src="/static/session.js"></script>
+<script src="/static/vendor/echarts.admin.min.js"></script>   <!-- 그래프 라이브러리 (Apache-2.0, 서버에 같이 둠: 외부 요청 없음) -->
 <script src="/static/admin.js"></script>
 </body>
 </html>

@@ -42,7 +42,7 @@ function showPage(id){
   if(el) el.classList.add("active");
   if(id === "dashboard"){ applyNums(); loadStats(); }
   if(id === "docs") loadDocs(1);
-  if(id === "tokens") searchTokens(1);
+  if(id === "tokens"){ searchTokens(1); pqTabCount(); }                              // 인물 정리 탭 옆 남은 수도 같이
   if(id === "logs"){                                                         // 다시 들어오면 선택돼 있던 로그 탭을 새로 불러온다
     const tab = document.querySelector("#page-logs .log-tab.active");
     if(tab) tab.click(); else loadQueryLogs(1);
@@ -321,7 +321,7 @@ function refreshCurrentPage(){                                            // 원
   const id = cur.id.replace(/^page-/, "");
   if(id !== "tokens"){ showPage(id); return; }
   const name = (document.querySelector("#page-tokens .log-tab.active") || {}).textContent || "";
-  const key = name.includes("인물 사전") ? "person" : name.includes("인물 검수") ? "review"
+  const key = name.includes("인물 사전") ? "person"
             : name.includes("인물 정리") ? "desk" : name.includes("정리 기록") ? "history" : "search";
   switchTokenTab((key === "desk" || key === "history") && !_restoreMode ? "search" : key);   // 꺼지면 원문 전용 탭에서 나온다
 }
@@ -378,149 +378,7 @@ async function restoreDetailTokens(docId, tokenSet){
 const _STATUS_BADGE = {pending:"badge-wait", resolved:"badge-ok", unresolved:"badge-fail"};
 const _STATUS_LABEL = {pending:"미결", resolved:"해결", unresolved:"미해결"};
 const _ROLE_KR = {employee:"직원", customer:"고객", agent:"상담원", guardian:"법정대리인", unknown:"미확인"};
-const _LEVEL_KR = {high:"확정", mid:"추정", hold:"보류", none:"근거 없음"};
-const _LEVEL_CLS = {high:"badge-ok", mid:"badge-wait", hold:"badge-wait", none:"badge-fail"};
-let _reviewPage = 1;
-
-function _renderClues(clues, infoLabel){
-  const parts = [];
-  clues.forEach(c => {
-    if(c.label && c.normalized) parts.push(`${c.label}: ${c.normalized}`);
-  });
-  infoLabel.forEach(il => {
-    if(il.label && il.normalized && !parts.some(p => p.includes(il.normalized)))
-      parts.push(`${il.label}: ${il.normalized}`);
-  });
-  return parts.length ? parts.join(", ") : "-";
-}
-
-function _renderEvDetail(item){
-  const ev = item.evidence || {};
-  let cards = [];
-  if(ev.dept) cards.push(`<div class="detail-item"><span class="detail-label">부서</span><span class="detail-value">${esc(ev.dept)}</span></div>`);
-  const clueText = _renderClues(item.clues || [], item.info_label || []);
-  if(clueText !== "-") cards.push(`<div class="detail-item"><span class="detail-label">식별 단서</span><span class="detail-value">${esc(clueText)}</span></div>`);
-  if(ev.rule) cards.push(`<div class="detail-item"><span class="detail-label">판정 규칙</span><span class="detail-value">${esc(ev.rule)}</span></div>`);
-  if(ev.matched && ev.matched.length) cards.push(`<div class="detail-item"><span class="detail-label">확정 연결</span><span class="detail-value">${ev.matched.map(m => '<span class="pid-short">' + esc(m.slice(0,12)) + '…</span>').join(", ")}</span></div>`);
-  if(ev.mid_matched && Object.keys(ev.mid_matched).length){
-    const mid = Object.entries(ev.mid_matched).map(([k,v]) => `<span class="pid-short">${esc(k.slice(0,12))}…</span>(${esc(v)})`).join(", ");
-    cards.push(`<div class="detail-item"><span class="detail-label">추정 연결</span><span class="detail-value">${mid}</span></div>`);
-  }
-  if(ev.chunk_ids && ev.chunk_ids.length) cards.push(`<div class="detail-item"><span class="detail-label">출처 청크</span><span class="detail-value">${ev.chunk_ids.map(esc).join(", ")}</span></div>`);
-  if(item.reg_id) cards.push(`<div class="detail-item"><span class="detail-label">등록 ID</span><span class="detail-value pid-short">${esc(item.reg_id.slice(0,12))}…</span></div>`);
-  if(!cards.length) cards.push(`<div class="detail-item"><span class="detail-value" style="color:var(--ink2)">판정 근거 없음</span></div>`);
-  return cards.join("");
-}
-
-async function loadReviews(page){
-  _reviewPage = page || 1;
-  const tbody = document.getElementById("reviewBody");
-  tbody.innerHTML = skeletonRows(7);
-  const q = document.getElementById("reviewSearchInput").value;
-  const status = document.getElementById("filterReviewStatus").value;
-  const params = new URLSearchParams({page: _reviewPage, size: 20});
-  if(q) params.set("q", q);
-  if(status) params.set("status", status);
-  params.set("sort", document.getElementById("reviewSort").value);                  // 정렬 방식
-  try {
-    const res = await fetch("/api/admin/review?" + params);
-    if(!res.ok) throw new Error(res.status);
-    const data = await res.json();
-
-    document.getElementById("reviewTotal").textContent = data.total.toLocaleString();
-    const countEl = document.getElementById("reviewResultCount");
-    countEl.innerHTML = `검색 결과 <b>${data.total.toLocaleString()}</b>건`;
-    tbody.innerHTML = "";
-    if(!data.items.length){
-      tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--ink2);padding:32px">조건에 맞는 검수 항목이 없어요.</td></tr>';
-      renderLogPagination("reviewPagination", 0, 1, 20, "loadReviews");
-      return;
-    }
-    data.items.forEach(item => {
-      const tr = document.createElement("tr");
-      tr.className = "review-row";
-      tr.style.cursor = "pointer";
-      const roleKr = _ROLE_KR[item.role] || item.role || "-";
-      const docList = item.doc_ids.join(", ") || "-";
-      const levelKr = _LEVEL_KR[item.evidence.level] || item.evidence.level || "-";
-      const levelCls = _LEVEL_CLS[item.evidence.level] || "";
-      const badgeCls = _STATUS_BADGE[item.status] || "badge-wait";
-      const statusText = _STATUS_LABEL[item.status] || item.status;
-      let actions = "";
-      if(item.status === "pending" || item.status === "unresolved"){
-        actions = `<button class="btn-resolve ok" onclick="event.stopPropagation();updateReviewStatus('${item.person_id}','resolved',this)">해결</button>`;
-        if(item.status === "pending"){
-          actions += ` <button class="btn-resolve fail" onclick="event.stopPropagation();updateReviewStatus('${item.person_id}','unresolved',this)">미해결</button>`;
-        }
-      } else {
-        actions = '<span style="color:var(--ink2);font-size:12.5px">처리 완료</span>';
-      }
-      tr.innerHTML = `<td><span class="expand-icon">▶</span></td>`
-        + `<td><b>${esc(item.normalized || item.token)}</b></td>`
-        + `<td>${esc(roleKr)}</td>`
-        + `<td>${esc(docList)}</td>`
-        + `<td><span class="badge ${levelCls}">${esc(levelKr)}</span></td>`
-        + `<td><span class="badge ${badgeCls}">${statusText}</span></td>`
-        + `<td>${actions}</td>`;
-      tbody.appendChild(tr);
-
-      const detailTr = document.createElement("tr");
-      detailTr.className = "review-detail";
-      detailTr.innerHTML = `<td colspan="7"><div class="detail-inner">${_renderEvDetail(item)}</div></td>`;
-      tbody.appendChild(detailTr);
-
-      tr.addEventListener("click", () => {
-        const isOpen = tr.classList.toggle("open");
-        detailTr.classList.toggle("open", isOpen);
-      });
-    });
-
-    renderLogPagination("reviewPagination", data.total, data.page, data.size, "loadReviews");
-  } catch(e){
-    tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--ink-red);padding:32px">검수 목록을 불러오지 못했어요.</td></tr>';
-    showAdminToast("검수 목록 조회에 실패했어요.", "fail", () => loadReviews(_reviewPage));
-  }
-}
-
-async function updateReviewStatus(personId, newStatus, btn){
-  const row = btn.closest("tr");
-  const origHtml = row.cells[6].innerHTML;
-  row.cells[6].innerHTML = '<span style="color:var(--ink2);font-size:12.5px">처리 중…</span>';
-  try {
-    const res = await fetch("/api/admin/review/" + encodeURIComponent(personId), {
-      method: "PATCH",
-      headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({status: newStatus}),
-    });
-    if(!res.ok) throw new Error(res.status);
-    const badgeCls = _STATUS_BADGE[newStatus];
-    const statusText = _STATUS_LABEL[newStatus];
-    row.cells[5].innerHTML = `<span class="badge ${badgeCls}">${statusText}</span>`;
-    if(newStatus === "resolved"){
-      row.cells[6].innerHTML = '<span style="color:var(--ink2);font-size:12.5px">처리 완료</span>';
-    } else {
-      row.cells[6].innerHTML = `<button class="btn-resolve ok" onclick="event.stopPropagation();updateReviewStatus('${personId}','resolved',this)">해결</button>`;
-    }
-  } catch(e){
-    row.cells[6].innerHTML = origHtml;
-    showAdminToast("상태 변경에 실패했어요.", "fail");
-  }
-}
-
-function resetReviewFilter(){
-  document.getElementById("reviewSearchInput").value = "";
-  document.getElementById("filterReviewStatus").value = "";
-  document.getElementById("reviewSort").value = "priority";
-  loadReviews(1);
-}
-
-let _reviewSearchTimer = null;
-document.getElementById("reviewSearchInput").addEventListener("input", () => {
-  clearTimeout(_reviewSearchTimer);
-  _reviewSearchTimer = setTimeout(() => loadReviews(1), 300);
-});
-document.getElementById("reviewSearchInput").addEventListener("keydown", e => { if(e.key === "Enter") loadReviews(1); });
-document.getElementById("filterReviewStatus").addEventListener("change", () => loadReviews(1));
+// (2026-12-07) '인물 검수' 탭을 없애고 '인물 정리'로 합쳤다. 판정 API(/api/admin/reviews)는 서버에 그대로 남아 있다.
 
 /* ── 문서 업로드 ── */
 function showUpload(){ showPage("upload"); resetUpload(); }
@@ -892,14 +750,15 @@ async function loadActivity(){
     document.getElementById("kpiUsers").innerHTML = `${a.users_today.toLocaleString()}<small>명</small>`;
     document.getElementById("kpiRestores").innerHTML = `${a.restores_today.toLocaleString()}<small>건</small>`;
     const md = d => d.slice(5).replace("-", "/");                                     // '12/01'
-    barChart("chartQueries", a.queries_by_day.map(x => ({label: md(x.day), value: x.count, tip: `${x.day} · 질의 ${x.count}건`})), {labelEvery: 2, lastStrong: true});
+    barChart("chartQueries", a.queries_by_day.map(x => ({label: md(x.day), value: x.count, tip: `${x.day} · 질의 ${x.count}건`})), {labelEvery: 2, lastStrong: true, strongLabel: "오늘"});
     const nowH = a.now_hour ?? new Date().getHours();                               // 서버가 알려 준 한국 시각
     barChart("chartHours", a.queries_today_by_hour.map(x => ({label: String(x.hour), value: x.count, tip: `${x.hour}시 · 질의 ${x.count}건`,
-                                                                dim: x.hour > nowH, strong: x.hour === nowH})), {labelEvery: 3});   // 지금 시각 막대는 숫자 표시
-    barChart("chartDocsDay", a.docs_by_day.map(x => ({label: md(x.day), value: x.count, tip: `${x.day} · 문서 ${x.count}건`})), {labelEvery: 2, lastStrong: true});
+                                                                dim: x.hour > nowH, strong: x.hour === nowH})), {labelEvery: 3, empty: "오늘은 아직 질의가 없어요"});   // 지금 시각 막대는 숫자 표시
+    barChart("chartDocsDay", a.docs_by_day.map(x => ({label: md(x.day), value: x.count, tip: `${x.day} · 문서 ${x.count}건`})), {labelEvery: 2, lastStrong: true, strongLabel: "오늘"});
     hbarChart("chartDocsType", a.docs_by_type.map(x => ({label: x.doc_type, value: x.count, tip: `${x.doc_type} · 문서 ${x.count}건`})));
     const t = new Date();
     document.getElementById("actUpdated").textContent = `${String(t.getHours()).padStart(2,"0")}:${String(t.getMinutes()).padStart(2,"0")} 기준 · 1분마다 새로 고침`;
+    loadSummary();                                                                   // 위쪽 '창구 한눈에' (어제 대비·요일·결과·복원·할 일)
   } catch(e){
     console.warn("사용 현황 조회 실패:", e);
     document.getElementById("actUpdated").textContent = "불러오지 못했어요";
@@ -920,51 +779,77 @@ function chartTip(e, text){
   tip.style.left = (e.clientX + 12) + "px"; tip.style.top = (e.clientY - 34) + "px";
 }
 
-function barChart(id, data, opt = {}){                                            // 세로 막대 (한 계열, 아래가 기준선)
-  const el = document.getElementById(id);
-  if(!data.length || data.every(d => !d.value)){ el.innerHTML = '<div class="chart-empty">아직 기록이 없어요</div>'; return; }
-  const W = 520, H = 170, L = 30, R = 6, T = 10, B = 22;                          // 그림 크기와 여백
-  const max = niceMax(Math.max(...data.map(d => d.value)));
-  const step = (W - L - R) / data.length, bw = Math.max(4, Math.min(28, step - 4)); // 막대 사이 간격 4px 이상
-  const y = v => T + (H - T - B) * (1 - v / max);
-  let g = "";
+const HATCH = (id) => `<defs><pattern id="${id}" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+  <rect width="7" height="7" fill="#d9e7dd"/><line x1="0" y1="0" x2="0" y2="7" stroke="#9fbfaa" stroke-width="3"/></pattern></defs>`;   // 세이지 빗금 무늬
+
+function chartSum(el, text){                                                      // 카드 오른쪽 위 합계 (예: '합계 102건')
+  const card = el.closest(".chart-card");                                         // 그래프가 들어 있는 카드
+  if(!card) return;                                                               // 카드 밖이면 건너뜀
+  let sum = card.querySelector(".chart-sum");                                     // 이미 만든 합계 칸 찾기
+  if(!sum){ sum = document.createElement("div"); sum.className = "chart-sum"; card.prepend(sum); }   // 없으면 새로 만들어 맨 앞에
+  sum.innerHTML = text;                                                           // 합계 글자 넣기
+}
+
+function barChart(id, data, opt = {}){                                            // 세로 막대 (빗금 막대 + 강조 막대는 진하게)
+  const el = document.getElementById(id);                                         // 그래프를 그릴 칸
+  const total = data.reduce((a, d) => a + d.value, 0);                            // 전체 합계
+  chartSum(el, total ? `<b>${total.toLocaleString()}</b><small>${opt.unit || "건"}</small>` : "");   // 카드 오른쪽 위에 합계
+  if(!data.length || !total){                                                     // 기록이 하나도 없으면
+    el.innerHTML = `<div class="chart-empty"><span>📭</span>${opt.empty || "아직 기록이 없어요"}</div>`; return;   // 빈 상태 안내
+  }
+  const W = 520, H = 180, L = 34, R = 6, T = 18, B = 24;                          // 그림 크기와 여백
+  const max = niceMax(Math.max(...data.map(d => d.value)));                       // 축 최댓값 (보기 좋은 수)
+  const step = (W - L - R) / data.length;                                         // 막대 한 칸 너비
+  const bw = Math.max(5, Math.min(26, step * 0.68));                              // 막대 너비 (칸의 68%)
+  const rad = Math.min(bw / 2, 7);                                                // 막대 모서리 둥글기
+  const y = v => T + (H - T - B) * (1 - v / max);                                 // 값 → 세로 위치
+  const hid = `hatch_${id}`;                                                      // 이 그래프 전용 빗금 무늬 id
+  const peak = Math.max(...data.map(d => d.value));                               // 가장 큰 값 (숫자 표시용)
+  let g = HATCH(hid);                                                             // 무늬 정의부터
   for(let i = 0; i <= 2; i++){                                                    // 가로 눈금 3줄 (0, 절반, 최대)
-    const v = max * i / 2, yy = y(v);
-    g += `<line class="gl" x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}"/><text class="ax" x="${L - 6}" y="${yy + 3.5}" text-anchor="end">${Math.round(v).toLocaleString()}</text>`;
+    const v = max * i / 2, yy = y(v);                                             // 눈금 값과 위치
+    g += `<line class="gl" x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}"/><text class="ax" x="${L - 8}" y="${yy + 3.5}" text-anchor="end">${Math.round(v).toLocaleString()}</text>`;
   }
   data.forEach((d, i) => {
-    const x = L + step * i + (step - bw) / 2, base = y(0);
-    let top = y(d.value), h = base - top;
-    if(d.value > 0 && h < 3){ top = base - 3; h = 3; }                             // 1건이어도 보이게 최소 3px
-    const r = Math.min(4, h);                                                     // 위쪽만 둥글게 (기준선 쪽은 각지게)
-    const path = h > 0 ? `M${x},${base}V${top + r}Q${x},${top} ${x + r},${top}H${x + bw - r}Q${x + bw},${top} ${x + bw},${top + r}V${base}Z` : "";
-    const cls = d.dim ? "bar dim" : "bar";
-    const strong = ((opt.lastStrong && i === data.length - 1) || d.strong) && d.value ? `<text class="lbl" x="${x + bw / 2}" y="${top - 4}" text-anchor="middle">${d.value}</text>` : "";
+    const x = L + step * i + (step - bw) / 2, base = y(0);                         // 막대 왼쪽 위치와 기준선
+    let h = base - y(d.value);                                                    // 막대 높이
+    if(d.value > 0 && h < 4) h = 4;                                               // 1건이어도 보이게 최소 4px
+    const strong = (opt.lastStrong && i === data.length - 1) || d.strong;         // 오늘·지금 막대인지
+    const fill = strong ? 'fill="#4f7d63"' : `fill="url(#${hid})" stroke="#9fbfaa" stroke-width="1"`;   // 강조는 진하게, 나머지는 빗금
+    const track = `<rect x="${x}" y="${T}" width="${bw}" height="${base - T}" rx="${rad}" class="${d.dim ? "trk dim" : "trk"}"/>`;   // 막대 뒤 옅은 바탕
+    const bar = d.value ? `<rect x="${x}" y="${base - h}" width="${bw}" height="${h}" rx="${Math.min(rad, h / 2)}" ${fill}/>` : "";   // 실제 값 막대
+    const showNum = d.value && (strong || d.value === peak);                       // 강조 막대와 가장 큰 막대만 숫자
+    const num = showNum ? `<text class="lbl${strong ? " strong" : ""}" x="${x + bw / 2}" y="${base - h - 5}" text-anchor="middle">${d.value.toLocaleString()}</text>` : "";
     g += `<g class="b" onmousemove="chartTip(event,'${esc(d.tip)}')" onmouseleave="chartTip(event,null)">
-            <rect class="hit" x="${L + step * i}" y="${T}" width="${step}" height="${H - T - B}"/>${path ? `<path class="${cls}" d="${path}"/>` : ""}${strong}</g>`;
-    if(i % (opt.labelEvery || 1) === 0 || i === data.length - 1)
-      g += `<text class="ax" x="${x + bw / 2}" y="${H - 6}" text-anchor="middle">${esc(d.label)}</text>`;
+            <rect class="hit" x="${L + step * i}" y="${T}" width="${step}" height="${H - T - B}"/>${track}${bar}${num}</g>`;   // 마우스 영역은 막대보다 넓게
+    if(i % (opt.labelEvery || 1) === 0 || i === data.length - 1)                  // 아래 날짜·시간 글자 (건너뛰며)
+      g += `<text class="ax${strong ? " strong" : ""}" x="${x + bw / 2}" y="${H - 6}" text-anchor="middle">${esc(strong && opt.strongLabel ? opt.strongLabel : d.label)}</text>`;
   });
-  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(el.previousElementSibling?.textContent || "")}">${g}</svg>`;
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(el.previousElementSibling?.textContent || "")}">${g}</svg>`;   // 그림 넣기
 }
 
 function hbarChart(id, data){                                                     // 가로 막대 (종류별 비교, 값은 막대 끝에)
-  const el = document.getElementById(id);
-  if(!data.length){ el.innerHTML = '<div class="chart-empty">아직 기록이 없어요</div>'; return; }
+  const el = document.getElementById(id);                                         // 그래프를 그릴 칸
+  const total = data.reduce((a, d) => a + d.value, 0);                            // 전체 문서 수
+  chartSum(el, total ? `<b>${data.length}</b><small>종</small> · <b>${total.toLocaleString()}</b><small>건</small>` : "");   // 종류 수 · 문서 수
+  if(!data.length){ el.innerHTML = '<div class="chart-empty"><span>📭</span>아직 기록이 없어요</div>'; return; }   // 빈 상태 안내
   const top = data.slice(0, 8);                                                   // 8개까지 보이고 나머지는 '기타'
-  if(data.length > 8) top.push({label: "기타", value: data.slice(8).reduce((s, d) => s + d.value, 0), tip: `기타 ${data.length - 8}종`});
-  const W = 520, rowH = 19, L = 92, R = 40, H = top.length * rowH + 4;
-  const max = Math.max(...top.map(d => d.value));
-  let g = "";
+  if(data.length > 8) top.push({label: "기타", value: data.slice(8).reduce((s, d) => s + d.value, 0), tip: `기타 ${data.length - 8}종`, other: true});
+  const W = 520, rowH = 22, L = 96, R = 44, H = top.length * rowH + 2;            // 그림 크기와 여백
+  const max = Math.max(...top.map(d => d.value));                                 // 가장 긴 막대 기준
+  const hid = `hatch_${id}`;                                                      // 이 그래프 전용 빗금 무늬 id
+  let g = HATCH(hid);                                                             // 무늬 정의부터
   top.forEach((d, i) => {
-    const yy = 2 + i * rowH, w = Math.max(2, (W - L - R) * d.value / max), bh = rowH - 6, r = Math.min(4, w);
-    const path = `M${L},${yy}H${L + w - r}Q${L + w},${yy} ${L + w},${yy + r}V${yy + bh - r}Q${L + w},${yy + bh} ${L + w - r},${yy + bh}H${L}Z`;
+    const yy = 2 + i * rowH, bh = rowH - 8, w = Math.max(bh, (W - L - R) * d.value / max);   // 줄 위치·막대 두께·길이
+    const fill = d.other ? `fill="url(#${hid})" stroke="#9fbfaa" stroke-width="1"` : i === 0 ? 'fill="#4f7d63"' : 'fill="#8fb39b"';   // 1등은 진하게, 기타는 빗금
     g += `<g class="b" onmousemove="chartTip(event,'${esc(d.tip || d.label)}')" onmouseleave="chartTip(event,null)">
-            <rect class="hit" x="0" y="${yy - 2}" width="${W}" height="${rowH}"/>
-            <text class="ax" x="${L - 8}" y="${yy + bh - 3}" text-anchor="end">${esc(d.label.length > 9 ? d.label.slice(0, 8) + "…" : d.label)}</text>
-            <path class="bar" d="${path}"/><text class="lbl" x="${L + w + 6}" y="${yy + bh - 3}">${d.value.toLocaleString()}</text></g>`;
+            <rect class="hit" x="0" y="${yy - 3}" width="${W}" height="${rowH}"/>
+            <text class="ax" x="${L - 10}" y="${yy + bh - 3}" text-anchor="end">${esc(d.label.length > 9 ? d.label.slice(0, 8) + "…" : d.label)}</text>
+            <rect class="trk" x="${L}" y="${yy}" width="${W - L - R}" height="${bh}" rx="${bh / 2}"/>
+            <rect x="${L}" y="${yy}" width="${w}" height="${bh}" rx="${bh / 2}" ${fill}/>
+            <text class="lbl" x="${L + w + 7}" y="${yy + bh - 3}">${d.value.toLocaleString()}</text></g>`;   // 막대 끝에 숫자
   });
-  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="문서 종류별 적재">${g}</svg>`;
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="문서 종류별 적재">${g}</svg>`;   // 그림 넣기
 }
 
 async function loadStats(){
@@ -987,7 +872,7 @@ async function loadStats(){
     document.getElementById("reviewCount").innerHTML = `${rPct}<small>% 처리</small>`;
     document.getElementById("reviewBar").style.width = rPct + "%";
     document.getElementById("reviewSub").innerHTML = reviewTotal
-      ? `남은 검수 <b class="mask-num">${reviewTotal.toLocaleString()}</b>건 · 해결 <span class="mask-num">${s.review_resolved.toLocaleString()}</span>건`
+      ? `확정 전 <b class="mask-num">${reviewTotal.toLocaleString()}</b>건 · 확정 <span class="mask-num">${s.review_resolved.toLocaleString()}</span>건`
       : "모든 인물 검수 완료";
     const drCount = s.detection_unreviewed || 0, drAll = s.detection_total || 0;       // 탐지 검수
     const dPct = drAll ? Math.floor((drAll - drCount) / drAll * 100) : 100;
@@ -1021,8 +906,8 @@ function switchLogTab(tab, btn){
   ["query","restore","policy"].forEach(t => {
     document.getElementById("logTab-" + t).style.display = t === tab ? "" : "none";
   });
-  if(tab === "query") loadQueryLogs(1);
-  else if(tab === "restore") loadRestoreLogs(1);
+  if(tab === "query"){ loadQueryLogs(1); loadQueryStats(); }                     // 질의 로그 + 위쪽 결과 그래프
+  else if(tab === "restore"){ loadRestoreLogs(1); loadRestoreStats(); }          // 복원 로그 + 위쪽 복원 현황 그래프
   else loadPolicyLogs(1);
 }
 
@@ -1151,14 +1036,13 @@ function switchTokenTab(tab, btn){
   if(btn) btn.classList.add("active");
   else document.querySelectorAll("#page-tokens .log-tab").forEach(b => {
     if(b.textContent.includes(tab === "search" ? "토큰" : tab === "person" ? "인물 사전" : tab === "desk" ? "인물 정리"
-                              : tab === "history" ? "정리 기록" : "인물 검수")) b.classList.add("active");
+                              : "정리 기록")) b.classList.add("active");
   });
-  ["search","person","review","desk","history"].forEach(t => {
+  ["search","person","desk","history"].forEach(t => {
     document.getElementById("tokenTab-" + t).style.display = t === tab ? "" : "none";
   });
   if(tab === "search") searchTokens(1);
-  if(tab === "person") searchPersons(1);
-  if(tab === "review") loadReviews(1);
+  if(tab === "person"){ searchPersons(1); loadPersonStats(); }                    // 목록 + 위쪽 인물 한눈에
   if(tab === "desk") openDesk();
   if(tab === "history") openHistory();
 }
@@ -1211,7 +1095,7 @@ function openDesk(){
   if(_restoreMode){                                                              // 이미 원문 보기가 켜져 있으면 바로
     if(!_deskCur) document.getElementById("deskRight").innerHTML =               // 꺼져 있을 때 그린 인증 안내가 남아 있으면 지운다
       '<div class="desk-empty">왼쪽에서 이름을 고르세요. 후보별 식별자와 관련 문서가 여기에 모여요.</div>';
-    loadDeskNames(); return;
+    loadDeskNames(); pqStart(); return;
   }
   document.getElementById("deskNames").innerHTML = "";
   document.getElementById("deskRight").innerHTML =
@@ -1222,7 +1106,7 @@ function openDesk(){
       setRestoreModeUI(true);
       document.getElementById("deskRight").innerHTML =                           // 인증 안내를 지우고 기본 안내로
         '<div class="desk-empty">왼쪽에서 이름을 고르세요. 후보별 식별자와 관련 문서가 여기에 모여요.</div>';
-      loadDeskNames();
+      loadDeskNames(); pqStart();
     },
     null,                                                                         // 취소하면 아래 안내만 남긴다
     {restore: true}
@@ -1800,9 +1684,9 @@ async function deskUndo(){
   if(_deskCur && _deskData) await openDeskName(_deskCur);
 }
 
-function showTokenReview(){
+function showTokenReview(){                                                       // 예전 '인물 검수' 바로가기 → 이제 '인물 정리'
   showPage("tokens");
-  switchTokenTab("review", null);
+  switchTokenTab("desk", null);
 }
 
 const _TOKEN_BADGE = {
@@ -2998,4 +2882,686 @@ async function dtUnhold(doc_type){
     showAdminToast(`${doc_type}: 보류를 풀었어요`, "ok");
     await loadDocTypes(); loadDocTypeAlert();
   } catch(e){ showAdminToast(e.message, "fail"); }
+}
+
+
+/* ── 대시보드 '창구 한눈에' (/api/admin/dashboard-summary) ── */
+const HV_RESULT_COLOR = {"답변": "#5f8f74", "되묻기": "#e2b45a", "찾지 못함": "#c9a27e", "보류": "#c96b5c"};
+const HV_DOW = ["", "월", "화", "수", "목", "금", "토", "일"];                      // ISO 요일 1=월 … 7=일
+
+function hvDelta(now, prev, unit, neutral){                                      // '어제보다 +3건' 알약
+  const diff = now - prev;
+  const cls = neutral ? "flat" : diff > 0 ? "up" : diff < 0 ? "down" : "flat";
+  const arrow = diff > 0 ? "▲" : diff < 0 ? "▼" : "–";
+  const txt = diff === 0 ? "어제와 같음" : `어제보다 ${diff > 0 ? "+" : ""}${diff.toLocaleString()}${unit}`;
+  return `<span class="hv-pill ${cls}">${arrow} ${txt}</span><span class="hv-sub">어제 ${prev.toLocaleString()}${unit}</span>`;
+}
+
+function hvWeek(days){                                                           // 최근 7일 빗금 막대 (오늘은 진한 막대)
+  const el = document.getElementById("hvWeek");
+  const W = Math.max(el.clientWidth || 520, 320), H = 190, top = 22, bottom = 26, n = days.length;
+  const max = niceMax(Math.max(1, ...days.map(d => d.count)));
+  const gap = 14, bw = (W - gap * (n + 1)) / n;
+  let bars = "";
+  days.forEach((d, i) => {
+    const h = Math.max(d.count ? 4 : 2, (H - top - bottom) * d.count / max);
+    const x = gap + i * (bw + gap), y = H - bottom - h, today = i === n - 1;
+    bars += `<g class="hv-bar" onmousemove="chartTip(event,'${d.day} (${HV_DOW[d.dow]}) · 질의 ${d.count}건')" onmouseleave="chartTip(event,'')">
+      <rect x="${x}" y="${top}" width="${bw}" height="${H - top - bottom}" rx="10" fill="#eef3ee"/>
+      <rect x="${x}" y="${y}" width="${bw}" height="${h}" rx="10" fill="${today ? "#4f7d63" : "url(#hvHatch)"}" ${today ? "" : 'stroke="#9fbfaa" stroke-width="1"'}/>
+      <text x="${x + bw / 2}" y="${y - 6}" text-anchor="middle" class="hv-num${today ? " strong" : ""}">${d.count}</text>
+      <text x="${x + bw / 2}" y="${H - 8}" text-anchor="middle" class="hv-lab${today ? " strong" : ""}">${today ? "오늘" : HV_DOW[d.dow]}</text></g>`;
+  });
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" role="img" aria-label="최근 7일 요일별 질의 수">
+    <defs><pattern id="hvHatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect width="7" height="7" fill="#d9e7dd"/><line x1="0" y1="0" x2="0" y2="7" stroke="#9fbfaa" stroke-width="3"/></pattern></defs>${bars}</svg>`;
+}
+
+function hvDonut(results){                                                       // 답변 결과 도넛
+  const total = results.reduce((a, r) => a + r.count, 0);
+  const R = 62, C = 2 * Math.PI * R;
+  let off = 0, arcs = "";
+  results.forEach(r => {
+    if(!r.count) return;
+    const len = C * r.count / total;
+    arcs += `<circle cx="90" cy="90" r="${R}" fill="none" stroke="${HV_RESULT_COLOR[r.group]}" stroke-width="22"
+      stroke-dasharray="${Math.max(len - 3, 1)} ${C}" stroke-dashoffset="${-off}" transform="rotate(-90 90 90)"
+      onmousemove="chartTip(event,'${r.group} · ${r.count}건 (${Math.round(r.count * 100 / total)}%)')" onmouseleave="chartTip(event,'')"/>`;
+    off += len;
+  });
+  const ans = (results.find(r => r.group === "답변") || {}).count || 0;
+  document.getElementById("hvDonut").innerHTML = `<svg viewBox="0 0 180 180" width="180" height="180" role="img" aria-label="최근 7일 답변 결과">
+    <circle cx="90" cy="90" r="${R}" fill="none" stroke="#eef3ee" stroke-width="22"/>${arcs}
+    <text x="90" y="84" text-anchor="middle" class="hv-dn-v">${total ? Math.round(ans * 100 / total) : 0}%</text>
+    <text x="90" y="106" text-anchor="middle" class="hv-dn-k">답변률 · ${total.toLocaleString()}건</text></svg>`;
+  document.getElementById("hvLegend").innerHTML = results.map(r => `<div class="hv-lg">
+      <i style="background:${HV_RESULT_COLOR[r.group]}"></i><span>${r.group}</span>
+      <b>${r.count.toLocaleString()}</b><small>${total ? Math.round(r.count * 100 / total) : 0}%</small></div>`).join("");
+}
+
+async function loadSummary(){
+  let s, st = {};
+  try {
+    const [r1, r2] = await Promise.all([fetch("/api/admin/dashboard-summary"), fetch("/api/admin/stats")]);
+    if(!r1.ok) throw new Error(r1.status);
+    s = await r1.json();
+    if(r2.ok) st = await r2.json();
+  } catch(e){
+    console.warn("창구 한눈에 조회 실패:", e);
+    return;
+  }
+  const c = s.compare;
+  document.getElementById("dQueries").innerHTML = hvDelta(c.queries[0], c.queries[1], "건");
+  document.getElementById("dUsers").innerHTML = hvDelta(c.users[0], c.users[1], "명");
+  document.getElementById("dRestores").innerHTML = hvDelta(c.restores[0], c.restores[1], "건", true);   // 복원은 많다고 좋은 게 아니라 중립색
+
+  const week = s.days.slice(7);
+  hvWeek(week);
+  document.getElementById("hvWeekTotal").textContent = `${s.week_total.toLocaleString()}건`;
+  const p = s.prev_week_total;
+  const pct = p ? Math.round((s.week_total - p) * 100 / p) : null;
+  document.getElementById("hvWeekDelta").innerHTML = pct === null ? `<span class="hv-sub">지난주 기록 없음</span>`
+    : `<span class="hv-pill ${pct > 0 ? "up" : pct < 0 ? "down" : "flat"}">${pct > 0 ? "▲" : pct < 0 ? "▼" : "–"} 지난주보다 ${pct > 0 ? "+" : ""}${pct}%</span>`;
+  hvDonut(s.results);
+
+  const MODE = {full: "실명 복원", partial: "부분 공개"};
+  document.getElementById("hvRestores").innerHTML = s.recent_restores.length ? s.recent_restores.map(r => `<div class="hv-item">
+      <div class="hv-av">${esc((r.user_name || r.user_id || "?").slice(0, 1))}</div>
+      <div class="hv-it-main"><b>${esc(r.user_name || r.user_id)}</b> <span class="hv-sub">${esc(r.user_id)}</span>
+        <div class="hv-sub">${esc(MODE[r.mode] || r.mode)} · ${esc(r.label)}${r.doc_id ? " · " + esc(r.doc_id) : ""}${r.reason ? " · 사유: " + esc(r.reason) : ""}</div></div>
+      <div class="hv-time">${esc(r.at.slice(5, 16).replace("T", " "))}</div></div>`).join("")
+    : '<div class="hv-empty">아직 복원 기록이 없어요.</div>';
+
+  const todo = [
+    ["🗂️", "미등록 문서 종류", s.unregistered_types, "개", "showPage('doctypes')"],
+    ["⚠️", "적재 실패 (미확인)", st.fail_docs_open, "건", "showPage('docs')"],
+    ["🔍", "탐지 검수 대기", st.detection_unreviewed, "건", "showPage('detection-review')"],
+    ["🧑‍🤝‍🧑", "인물 정리 필요 (헷갈리는 이름)", s.person_desk?.names, "개", "showPage('tokens');switchTokenTab('desk',null)"],
+    ["👎", "나빠요 피드백", st.feedback_bad, "건", "showPage('feedback')"],
+  ].filter(t => t[2] !== undefined);
+  document.getElementById("hvTodo").innerHTML = todo.map(([ic, k, n, u, go]) => `<div class="hv-item hv-todo${n ? "" : " done"}" onclick="${go}">
+      <div class="hv-ic">${ic}</div><div class="hv-it-main"><b>${k}</b></div>
+      <div class="hv-cnt mask-num">${n ? n.toLocaleString() + u : "✓ 없음"}</div></div>`).join("");
+}
+
+
+/* ── 인물 사전 한눈에 (/api/admin/person-stats) ── */
+const PS_COLOR = {"고객": "#4f7d63", "직원": "#e2b45a", "대리인·보호자": "#c9a27e", "미확인": "#c3cec6"};   // 역할 묶음 색 (고정 순서)
+let _psData = null, _psKey = "by_dept";                                           // 받은 데이터와 지금 보는 기준
+
+function psCard(k, n, sub, ratio, color){                                         // 숫자 카드 하나 (아래 확정 비율 막대)
+  return `<div class="hv-card"><div class="k">${color ? `<i class="ps-dot" style="background:${color}"></i>` : ""}${k}</div>
+    <div class="v">${n.toLocaleString()}<small>명</small></div>
+    <div class="ps-bar"><i style="width:${Math.round(ratio * 100)}%"></i></div>
+    <div class="hv-sub">${sub}</div></div>`;
+}
+
+async function loadPersonStats(){
+  try {
+    const r = await fetch("/api/admin/person-stats");                             // 숫자만 받는 API
+    if(!r.ok) throw new Error(r.status);
+    _psData = await r.json();
+  } catch(e){ console.warn("인물 사전 요약 조회 실패:", e); return; }
+  const d = _psData, R = Object.fromEntries(d.roles.map(x => [x.group, x]));     // 역할 묶음별로 꺼내 쓰기 쉽게
+  const etc = R["대리인·보호자"].count + R["미확인"].count;                        // 기타 = 대리인·보호자 + 미확인
+  const etcRes = R["대리인·보호자"].resolved + R["미확인"].resolved;
+  document.getElementById("psCards").innerHTML =
+    psCard("전체 인물", d.people, `확정 ${d.resolved.toLocaleString()} · 임시 ${d.pending.toLocaleString()} · 사전 행 ${d.rows.toLocaleString()}`, d.people ? d.resolved / d.people : 0) +
+    psCard("고객", R["고객"].count, `확정 ${R["고객"].resolved} · 임시 ${R["고객"].pending}`, R["고객"].count ? R["고객"].resolved / R["고객"].count : 0, PS_COLOR["고객"]) +
+    psCard("직원", R["직원"].count, `확정 ${R["직원"].resolved} · 임시 ${R["직원"].pending}`, R["직원"].count ? R["직원"].resolved / R["직원"].count : 0, PS_COLOR["직원"]) +
+    psCard("대리인·보호자 · 미확인", etc, `대리인·보호자 ${R["대리인·보호자"].count} · 미확인 ${R["미확인"].count}`, etc ? etcRes / etc : 0, PS_COLOR["미확인"]);
+  const desk = document.getElementById("psDesk");                                 // 인물 정리 안내 띠
+  desk.hidden = !d.desk.names;
+  desk.innerHTML = `🧩 같은 이름에 후보가 여럿이라 <b>정리가 필요한 이름 ${d.desk.names.toLocaleString()}개</b>
+    <span class="hv-sub">(정하지 않은 후보 ${d.desk.open_rows.toLocaleString()}명)</span><span class="go">인물 정리로 →</span>`;
+  document.getElementById("psLegend").innerHTML = Object.entries(PS_COLOR)
+    .map(([k, c]) => `<span><i style="background:${c}"></i>${k}</span>`).join("");  // 색 범례 (항상 표시)
+  psDraw();
+}
+
+function psMode(btn){                                                             // '이름 옆 부서' ↔ '문서 담당 팀'
+  document.querySelectorAll("#psSeg button").forEach(b => b.classList.toggle("on", b === btn));
+  _psKey = btn.dataset.k;
+  psDraw();
+}
+
+function psDraw(){                                                                // 부서별 쌓은 가로 막대 (역할 묶음별 색)
+  if(!_psData) return;
+  const all = _psData[_psKey];                                                    // 지금 기준의 부서 목록
+  const noneRow = all.find(x => x.name.endsWith("없음"));                           // '부서 표기 없음' 줄은 막대에서 빼고 아래 글로
+  const list = all.filter(x => x !== noneRow), top = list.slice(0, 10);           // 많은 순 10개까지
+  document.getElementById("psDeptCap").textContent = _psKey === "by_dept"
+    ? "문서에서 이름 바로 옆에 적힌 부서 · 같은 사람은 한 번만 셉니다"
+    : "그 사람이 나온 문서의 담당 팀 · 여러 팀 문서에 나오면 팀마다 셉니다";
+  const el = document.getElementById("psDept");
+  const noneTxt = noneRow ? `<div class="ps-none">${esc(noneRow.name)} <b>${noneRow.total.toLocaleString()}명</b> · ` +
+    Object.keys(PS_COLOR).filter(k => noneRow.by[k]).map(k => `${k} ${noneRow.by[k]}`).join(" · ") + `</div>` : "";   // 부서 모르는 사람 수
+  if(!top.length){ el.innerHTML = `<div class="hv-empty">부서가 적힌 인물이 아직 없어요.</div>${noneTxt}`; return; }
+  const W = Math.max(el.clientWidth || 640, 360), rowH = 28, L = 110, R = 56, H = top.length * rowH + 2;   // 화면 너비 그대로 (글자 안 커지게)
+  const max = Math.max(...top.map(x => x.total));                                 // 가장 긴 막대 기준
+  let g = "";
+  top.forEach((row, i) => {
+    const yy = 2 + i * rowH, bh = rowH - 10, none = row.name.endsWith("없음");     // 줄 위치 · '없음' 줄은 흐리게
+    let x = L;
+    g += `<text class="ps-ax${none ? " dim" : ""}" x="${L - 10}" y="${yy + bh - 3}" text-anchor="end">${esc(row.name.length > 10 ? row.name.slice(0, 9) + "…" : row.name)}</text>`;
+    g += `<rect x="${L}" y="${yy}" width="${W - L - R}" height="${bh}" rx="${bh / 2}" fill="#f1f6f2"/>`;   // 바탕 칸
+    Object.keys(PS_COLOR).forEach(k => {                                          // 고객 → 직원 → 대리인 → 미확인 순으로 쌓기
+      const n = row.by[k]; if(!n) return;
+      const w = (W - L - R) * n / max;
+      g += `<rect x="${x}" y="${yy}" width="${Math.max(w - 2, 2)}" height="${bh}" rx="3" fill="${PS_COLOR[k]}" opacity="${none ? .55 : 1}"
+              onmousemove="chartTip(event,'${esc(row.name)} · ${k} ${n}명')" onmouseleave="chartTip(event,null)"/>`;   // 조각 사이 2px 틈
+      x += w;
+    });
+    g += `<text class="ps-num" x="${x + 6}" y="${yy + bh - 3}">${row.total.toLocaleString()}</text>`;   // 막대 끝에 합계
+  });
+  const more = list.length > 10 ? `<div class="hv-sub" style="margin-top:6px">그 밖에 ${list.length - 10}곳</div>` : "";
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="부서별 인물 수">${g}</svg>${more}${noneTxt}`;
+}
+
+
+/* ── 원문 복원 현황 (Apache ECharts, /api/admin/restore-stats) ── */
+const RS = {                                                                      // 그래프 공통 디자인 값 (한곳에서 관리)
+  ink: "#24392d", sub: "#7d8f83", line: "#e9efeb", track: "#f3f7f4",
+  full: "#3f6f55", partial: "#a9cbb4", warn: "#c2683f",
+  font: '"Noto Sans KR", system-ui, -apple-system, "Apple SD Gothic Neo", sans-serif',
+};
+const RS_LABEL = {PERSON: "이름", PHONE_NUMBER: "전화번호", EMAIL: "이메일", RESIDENT_REGISTRATION_NUMBER: "주민등록번호",
+  ACCOUNT_NUMBER: "계좌번호", CREDIT_CARD: "카드번호", ADDRESS: "주소", PASSPORT_NUMBER: "여권번호", DRIVER_LICENSE: "운전면허번호"};
+const RS_DOW = ["", "월", "화", "수", "목", "금", "토", "일"];                    // ISO 요일 1=월 … 7=일
+const _rsCharts = {};                                                             // 만든 그래프 (다시 그릴 때 재사용)
+let _rsDays = 30;                                                                 // 지금 보는 기간
+
+function rsTip(){                                                                 // 흰 카드 모양 툴팁 (모든 그래프 같게)
+  return {backgroundColor: "#fff", borderColor: RS.line, borderWidth: 1, padding: [8, 12],
+          textStyle: {color: RS.ink, fontSize: 12, fontFamily: RS.font},
+          extraCssText: "border-radius:10px;box-shadow:0 10px 28px rgba(24,48,34,.14)"};
+}
+function rsAxis(extra = {}){                                                      // 선·눈금 없는 가벼운 축
+  return {axisLine: {show: false}, axisTick: {show: false},
+          axisLabel: {color: RS.sub, fontSize: 11, fontFamily: RS.font},
+          splitLine: {lineStyle: {color: RS.line, type: [4, 4]}}, ...extra};
+}
+function rsChart(id){                                                             // 그래프 하나 꺼내기 (없으면 새로)
+  const el = document.getElementById(id);
+  if(!_rsCharts[id] || _rsCharts[id].getDom() !== el)
+    _rsCharts[id] = echarts.init(el, null, {renderer: "svg"});                   // SVG 로 그려서 글자가 선명하게
+  return _rsCharts[id];
+}
+function rsEmpty(id, msg){                                                        // 기록이 없을 때 안내
+  if(_rsCharts[id]){ _rsCharts[id].dispose(); delete _rsCharts[id]; }
+  document.getElementById(id).innerHTML = `<div class="rs-empty">${msg || "이 기간에는 기록이 없어요"}</div>`;
+}
+function rsPct(now, prev){                                                        // 이전 기간 대비 알약
+  if(!prev) return now ? '<span class="hv-pill flat">이전 기간 기록 없음</span>' : "";
+  const p = Math.round((now - prev) * 100 / prev);
+  return `<span class="hv-pill ${p > 0 ? "warnup" : p < 0 ? "up" : "flat"}">${p > 0 ? "▲ +" : p < 0 ? "▼ " : "– "}${p}%</span>`;   // 복원은 늘면 주의색
+}
+
+function rsPeriod(btn){                                                           // 7일 / 30일 / 90일
+  document.querySelectorAll("#rsSeg button").forEach(b => b.classList.toggle("on", b === btn));
+  _rsDays = +btn.dataset.d;
+  loadRestoreStats();
+}
+
+async function loadRestoreStats(){
+  if(typeof echarts === "undefined"){ console.warn("ECharts 파일을 불러오지 못했어요"); return; }
+  let d;
+  try {
+    const r = await fetch(`/api/admin/restore-stats?days=${_rsDays}`);             // 숫자만 받는 API
+    if(!r.ok) throw new Error(r.status);
+    d = await r.json();
+  } catch(e){ console.warn("복원 현황 조회 실패:", e); return; }
+
+  // 1) 숫자 카드
+  document.getElementById("rsKpis").innerHTML = [
+    ["원문 복원", d.total, "건", rsPct(d.total, d.prev_total), `이전 ${d.days}일 ${d.prev_total.toLocaleString()}건`],
+    ["복원한 사람", d.people, "명", "", `원문 보기 켜기 ${d.reveals.toLocaleString()}회 (따로 셈)`],
+    ["업무 시간 외 복원", d.off_hours, "건", d.off_hours ? '<span class="hv-pill warnup">확인 필요</span>' : '<span class="hv-pill up">✓ 없음</span>', "평일 9~18시 밖 · 주말"],
+    ["사유 없이 복원", d.no_reason, "건", "", "챗봇 화면 복원은 사유 칸이 없어요"],
+  ].map(([k, v, u, pill, sub], i) => `<div class="rs-kpi${i === 2 && v ? " warn" : ""}">
+      <div class="k">${k}</div><div class="v">${v.toLocaleString()}<small>${u}</small>${pill}</div><div class="s">${sub}</div></div>`).join("");
+
+  if(!d.total){ ["rsDay", "rsHeat", "rsUser", "rsReason", "rsLabel"].forEach(id => rsEmpty(id)); return; }
+
+  // 2) 날짜별 복원 (쌓은 막대: 실명 복원 + 부분 공개)
+  const md = s => s.slice(5).replace("-", "/");                                  // '12/07'
+  rsChart("rsDay").setOption({
+    aria: {enabled: true}, animationDuration: 500,
+    grid: {left: 8, right: 8, top: 30, bottom: 4, containLabel: true},
+    legend: {top: 0, left: 0, itemWidth: 10, itemHeight: 10, icon: "roundRect", textStyle: {color: RS.sub, fontSize: 12}},
+    tooltip: {...rsTip(), trigger: "axis", axisPointer: {type: "shadow", shadowStyle: {color: "rgba(63,111,85,.06)"}}},
+    xAxis: rsAxis({type: "category", data: d.by_day.map(x => md(x.day)), splitLine: {show: false},
+                   axisLabel: {color: RS.sub, fontSize: 11, interval: d.days > 14 ? Math.ceil(d.days / 10) - 1 : 0}}),
+    yAxis: rsAxis({type: "value", minInterval: 1}),
+    series: [
+      {name: "실명 복원", type: "bar", stack: "r", data: d.by_day.map(x => x.full), color: RS.full, barMaxWidth: 18},
+      {name: "부분 공개", type: "bar", stack: "r", data: d.by_day.map(x => x.partial), color: RS.partial, barMaxWidth: 18,
+       itemStyle: {borderRadius: [4, 4, 0, 0]}},
+    ],
+  }, true);
+
+  // 3) 요일 × 시간 히트맵 (업무 시간 칸은 점선 테두리)
+  const max = Math.max(1, ...d.heat.map(x => x[2]));
+  const cells = [];                                                               // 빈 칸도 그려야 격자가 보인다
+  for(let w = 1; w <= 7; w++) for(let h = 0; h < 24; h++){
+    const hit = d.heat.find(x => x[0] === h && x[1] === w);
+    cells.push({value: [h, w - 1, hit ? hit[2] : 0], work: w <= 5 && h >= 9 && h < 18});   // 업무 시간 칸인지 같이 기억
+  }
+  rsChart("rsHeat").setOption({
+    aria: {enabled: true}, animationDuration: 400,
+    grid: {left: 8, right: 8, top: 16, bottom: 34, containLabel: true},
+    tooltip: {...rsTip(), formatter: p => `${RS_DOW[p.value[1] + 1]}요일 ${p.value[0]}시<br><b>${p.value[2]}건</b>${p.data.work ? "" : ' · <span style="color:#a24c25">업무 시간 외</span>'}`},
+    xAxis: rsAxis({type: "category", data: [...Array(24).keys()].map(h => `${h}`), splitLine: {show: false},
+                   axisLabel: {color: RS.sub, fontSize: 10.5, interval: 2}}),
+    yAxis: rsAxis({type: "category", data: RS_DOW.slice(1), inverse: true, splitLine: {show: false}}),
+    visualMap: {min: 0, max, calculable: false, orient: "horizontal", left: "center", bottom: 0, itemWidth: 10, itemHeight: 120,
+                text: ["많음", "적음"], textStyle: {color: RS.sub, fontSize: 11},
+                inRange: {color: [RS.track, "#d3e6d9", "#8fbc9f", "#4f8a68", "#24392d"]}},
+    series: [{type: "heatmap", data: cells, itemStyle: {borderRadius: 4, borderColor: "#fff", borderWidth: 2},
+              emphasis: {itemStyle: {borderColor: RS.ink, borderWidth: 1}}}],
+  }, true);
+  rsWorkFrame();                                                                  // 업무 시간 칸 묶음에 테두리 하나
+
+  // 4) 많이 복원한 사람 (가로 쌓은 막대)
+  const users = [...d.by_user].reverse();                                         // 많은 사람이 위로
+  rsChart("rsUser").setOption({
+    aria: {enabled: true}, animationDuration: 500,
+    grid: {left: 8, right: 30, top: 4, bottom: 4, containLabel: true},
+    tooltip: {...rsTip(), trigger: "axis", axisPointer: {type: "none"}},
+    xAxis: rsAxis({type: "value", minInterval: 1, splitLine: {show: false}, axisLabel: {show: false}}),
+    yAxis: rsAxis({type: "category", splitLine: {show: false},
+                   data: users.map(u => `${u.user_name || u.user_id}${u.level != null ? ` · Lv${u.level}` : ""}`),
+                   axisLabel: {color: RS.ink, fontSize: 12}}),
+    series: [
+      {name: "실명 복원", type: "bar", stack: "u", data: users.map(u => u.full), color: RS.full, barWidth: 14},
+      {name: "부분 공개", type: "bar", stack: "u", data: users.map(u => u.partial), color: RS.partial, barWidth: 14,
+       itemStyle: {borderRadius: [0, 4, 4, 0]},
+       label: {show: true, position: "right", color: RS.ink, fontSize: 11, fontWeight: 700,
+               formatter: p => users[p.dataIndex].full + users[p.dataIndex].partial}},
+    ],
+  }, true);
+
+  // 5) 복원 사유 (가로 막대, 바탕 칸 있음)
+  const reasons = [...d.by_reason].reverse();
+  rsChart("rsReason").setOption({
+    aria: {enabled: true}, animationDuration: 500,
+    grid: {left: 8, right: 34, top: 4, bottom: 4, containLabel: true},
+    tooltip: {...rsTip(), formatter: p => `${p.name}<br><b>${p.value}건</b>`},
+    xAxis: rsAxis({type: "value", show: false}),
+    yAxis: rsAxis({type: "category", splitLine: {show: false}, data: reasons.map(r => r.reason),
+                   axisLabel: {color: RS.ink, fontSize: 12, width: 130, overflow: "truncate"}}),
+    series: [{type: "bar", data: reasons.map(r => ({value: r.count,
+                itemStyle: {color: r.reason.startsWith("사유 없음") ? RS.warn : RS.full, opacity: r.reason.startsWith("사유 없음") ? .75 : 1}})),
+              barWidth: 12, showBackground: true, backgroundStyle: {color: RS.track, borderRadius: 6},
+              itemStyle: {borderRadius: 6},
+              label: {show: true, position: "right", color: RS.ink, fontSize: 11, fontWeight: 700}}],
+  }, true);
+
+  // 6) 복원한 정보 종류 (도넛 + 가운데 합계)
+  const shades = ["#24392d", "#3f6f55", "#5f8f74", "#8fb39b", "#b9d3c1", "#dbe8df"];
+  const labels = d.by_label.slice(0, 5);
+  if(d.by_label.length > 5) labels.push({label: "기타", count: d.by_label.slice(5).reduce((a, x) => a + x.count, 0)});
+  rsChart("rsLabel").setOption({
+    aria: {enabled: true}, animationDuration: 500,
+    tooltip: {...rsTip(), formatter: p => `${p.name}<br><b>${p.value}건</b> (${p.percent}%)`},
+    legend: {orient: "vertical", right: 4, top: "middle", itemWidth: 10, itemHeight: 10, icon: "roundRect",
+             textStyle: {color: RS.ink, fontSize: 12},
+             formatter: n => `${n}  ${(labels.find(x => (RS_LABEL[x.label] || x.label) === n) || {}).count ?? ""}`},
+    title: undefined,
+    series: [{type: "pie", radius: ["56%", "80%"], center: ["32%", "50%"], padAngle: 2,
+              itemStyle: {borderRadius: 5}, label: {show: true, position: "center", fontFamily: RS.font,
+                formatter: () => `{v|${d.total.toLocaleString()}}\n{k|건}`,
+                rich: {v: {fontSize: 22, fontWeight: 700, color: RS.ink}, k: {fontSize: 11, color: RS.sub, padding: [2, 0, 0, 0]}}},
+              emphasis: {scale: true, scaleSize: 4, label: {show: true}}, labelLine: {show: false},
+              data: labels.map((x, i) => ({name: RS_LABEL[x.label] || x.label, value: x.count, itemStyle: {color: shades[i]}}))}],
+  }, true);
+}
+
+function rsWorkFrame(){                                                           // 평일 9~18시 칸 전체를 감싸는 둥근 테두리 + 이름표
+  const c = _rsCharts.rsHeat; if(!c) return;
+  const a = c.convertToPixel({gridIndex: 0}, [9, 0]), b = c.convertToPixel({gridIndex: 0}, [10, 1]);   // 두 칸 중심으로 칸 크기 계산
+  const cw = b[0] - a[0], chh = b[1] - a[1];                                       // 칸 너비·높이
+  const x = a[0] - cw / 2 - 1, y = a[1] - chh / 2 - 1, w = cw * 9 + 2, h = chh * 5 + 2;   // 9시~17시 · 월~금
+  c.setOption({graphic: [
+    {type: "rect", id: "work", silent: true, z: 10, shape: {x, y, width: w, height: h, r: 8},
+     style: {fill: "rgba(63,111,85,0.04)", stroke: "#7fa58c", lineWidth: 1.5}},   // 실선 테두리 하나 (칸마다 점선 X)
+    {type: "text", id: "workTxt", silent: true, z: 11, x: x + 8, y: y - 9,
+     style: {text: "업무 시간", fill: "#3f6f55", font: `600 11px ${RS.font}`, backgroundColor: "#fff", padding: [1, 5]}},
+  ]});
+}
+
+window.addEventListener("resize", () => { Object.values(_rsCharts).forEach(c => c.resize()); rsWorkFrame(); });   // 창 크기 바뀌면 다시 맞춤
+
+
+/* ── 질문 결과 · 막힌 이유 (Apache ECharts, /api/admin/query-stats) ── */
+const QS_COLOR = {"답변": "#3f6f55", "되묻기": "#e0b25b", "찾지 못함": "#cfa98a", "보류": "#c2683f"};   // 결과 묶음 색 (고정 순서)
+const QS_GROUP = {"A": "#7fa58c", "B": "#e0b25b", "보류": "#c2683f"};             // 막힌 이유 그룹 색
+let _qsDays = 30;
+
+function qsPeriod(btn){                                                           // 7일 / 30일 / 90일
+  document.querySelectorAll("#qsSeg button").forEach(b => b.classList.toggle("on", b === btn));
+  _qsDays = +btn.dataset.d;
+  loadQueryStats();
+}
+
+async function loadQueryStats(){
+  if(typeof echarts === "undefined"){ console.warn("ECharts 파일을 불러오지 못했어요"); return; }
+  let d;
+  try {
+    const r = await fetch(`/api/admin/query-stats?days=${_qsDays}`);              // 숫자 + 가명 질문만 받는 API
+    if(!r.ok) throw new Error(r.status);
+    d = await r.json();
+  } catch(e){ console.warn("질문 결과 조회 실패:", e); return; }
+
+  // 1) 숫자 카드
+  const rate = d.total ? Math.round(d.answered * 100 / d.total) : 0;            // 바로 답변률
+  const prevRate = d.prev_total ? Math.round(d.prev_answered * 100 / d.prev_total) : null;
+  const diff = prevRate === null ? null : rate - prevRate;
+  const f = d.follow, fRate = f.followed ? Math.round(f.resolved * 100 / f.followed) : 0;
+  const sec = ms => ms == null ? "-" : (ms / 1000).toFixed(1);                    // 밀리초 → 초
+  document.getElementById("qsKpis").innerHTML = [
+    ["바로 답변률", rate, "%", diff === null ? '<span class="hv-pill flat">이전 기간 기록 없음</span>'
+       : `<span class="hv-pill ${diff >= 0 ? "up" : "warnup"}">${diff > 0 ? "▲ +" : diff < 0 ? "▼ " : "– "}${diff}%p</span>`,
+     `질문 ${d.total.toLocaleString()}건 중 ${d.answered.toLocaleString()}건`, false],
+    ["되묻기 뒤 답변 성공", fRate, "%", "", `되묻기 ${f.asked} → 보충 질문 ${f.followed} → 답변 ${f.resolved}`, false],
+    ["답변 속 개인정보 재검사", d.recheck_masked + d.recheck_blocked, "건", "",
+     `가림 ${d.recheck_masked} · 막음 ${d.recheck_blocked} (출력 재검사)`, false],
+    ["응답 속도 (중앙값)", sec(d.latency_p50), "초", "", `느린 쪽 5%는 ${sec(d.latency_p95)}초 이상`, d.latency_p95 > 5000],
+  ].map(([k, v, u, pill, sub, warn]) => `<div class="rs-kpi${warn ? " warn" : ""}">
+      <div class="k">${k}</div><div class="v">${typeof v === "number" ? v.toLocaleString() : v}<small>${u}</small>${pill}</div><div class="s">${sub}</div></div>`).join("");
+
+  const ids = ["qsDay", "qsWhy", "qsFollow", "qsLevel"];
+  if(!d.total){ ids.forEach(id => rsEmpty(id)); document.getElementById("qsRecent").innerHTML = '<div class="rs-empty">이 기간에는 질문이 없어요</div>'; return; }
+
+  // 2) 날짜별 결과 (쌓은 막대, 결과 묶음 4개)
+  const groups = Object.keys(QS_COLOR), md = s => s.slice(5).replace("-", "/");
+  rsChart("qsDay").setOption({
+    aria: {enabled: true}, animationDuration: 500,
+    grid: {left: 8, right: 8, top: 30, bottom: 4, containLabel: true},
+    legend: {top: 0, left: 0, itemWidth: 10, itemHeight: 10, icon: "roundRect", textStyle: {color: RS.sub, fontSize: 12}},
+    tooltip: {...rsTip(), trigger: "axis", axisPointer: {type: "shadow", shadowStyle: {color: "rgba(63,111,85,.06)"}},
+              formatter: ps => { const t = ps.reduce((a, p) => a + p.value, 0);
+                return `<b>${ps[0].axisValue}</b> · ${t}건<br>` + ps.map(p => `${p.marker}${p.seriesName} ${p.value}건 <span style="color:${RS.sub}">${t ? Math.round(p.value * 100 / t) : 0}%</span>`).join("<br>"); }},
+    xAxis: rsAxis({type: "category", data: d.by_day.map(x => md(x.day)), splitLine: {show: false},
+                   axisLabel: {color: RS.sub, fontSize: 11, interval: d.days > 14 ? Math.ceil(d.days / 10) - 1 : 0}}),
+    yAxis: rsAxis({type: "value", minInterval: 1}),
+    series: groups.map((g, i) => ({name: g, type: "bar", stack: "q", data: d.by_day.map(x => x[g] || 0), color: QS_COLOR[g],
+      barMaxWidth: 18, itemStyle: i === groups.length - 1 ? {borderRadius: [4, 4, 0, 0]} : {}})),
+  }, true);
+
+  // 3) 막힌 이유 (가로 막대 · 그룹별 색 · 이전 기간 대비)
+  const why = [...d.reasons].reverse();                                           // 많은 이유가 위로
+  rsChart("qsWhy").setOption({
+    aria: {enabled: true}, animationDuration: 500,
+    grid: {left: 8, right: 40, top: 26, bottom: 4, containLabel: true},
+    legend: {top: 0, left: 0, itemWidth: 10, itemHeight: 10, icon: "roundRect", textStyle: {color: RS.sub, fontSize: 11.5},
+             data: ["A 구체 안내", "B 통일 응답", "보류·오류"]},
+    tooltip: {...rsTip(), formatter: p => { const r = why[p.dataIndex];
+      const delta = r.prev ? ` · 이전 기간 ${r.prev}건` : "";
+      return `<b>${r.label}</b>${r.clr ? ` <span style="color:${RS.sub}">${r.clr}</span>` : ""}<br>${r.count}건${delta}`; }},
+    xAxis: rsAxis({type: "value", show: false}),
+    yAxis: rsAxis({type: "category", splitLine: {show: false}, data: why.map(r => r.label),
+                   axisLabel: {color: RS.ink, fontSize: 12, width: 150, overflow: "truncate"}}),
+    series: [
+      {type: "bar", data: why.map(r => ({value: r.count, itemStyle: {color: QS_GROUP[r.group] || QS_GROUP.B}})), barWidth: 11,
+       showBackground: true, backgroundStyle: {color: RS.track, borderRadius: 6}, itemStyle: {borderRadius: 6},
+       label: {show: true, position: "right", color: RS.ink, fontSize: 11, fontWeight: 700}},
+      ...[["A 구체 안내", QS_GROUP.A], ["B 통일 응답", QS_GROUP.B], ["보류·오류", QS_GROUP["보류"]]]
+        .map(([name, color]) => ({name, type: "bar", data: [], color})),               // 범례용 빈 계열
+    ],
+  }, true);
+
+  // 4) 되묻기 → 보충 질문 → 답변 (줄어드는 가로 막대)
+  const steps = [["되묻기", f.asked, "#e0b25b"], ["보충 질문", f.followed, "#9fc3ab"], ["답변까지", f.resolved, "#3f6f55"]].reverse();
+  rsChart("qsFollow").setOption({
+    aria: {enabled: true}, animationDuration: 500,
+    grid: {left: 8, right: 70, top: 2, bottom: 2, containLabel: true},
+    tooltip: {...rsTip(), formatter: p => `${p.name} ${p.value}건`},
+    xAxis: rsAxis({type: "value", show: false, max: Math.max(1, f.asked)}),
+    yAxis: rsAxis({type: "category", splitLine: {show: false}, data: steps.map(s => s[0]), axisLabel: {color: RS.ink, fontSize: 12}}),
+    series: [{type: "bar", barWidth: 16, showBackground: true, backgroundStyle: {color: RS.track, borderRadius: 8},
+              data: steps.map(s => ({value: s[1], itemStyle: {color: s[2], borderRadius: 8}})),
+              label: {show: true, position: "right", color: RS.ink, fontSize: 11, fontWeight: 700,
+                      formatter: p => `${p.value}건${f.asked && p.name !== "되묻기" ? ` · ${Math.round(p.value * 100 / f.asked)}%` : ""}`}}],
+  }, true);
+
+  // 5) 레벨별 결과 (100% 쌓은 가로 막대)
+  const lv = [...d.by_level].reverse();
+  const pct = (row, g) => { const t = groups.reduce((a, k) => a + row[k], 0); return t ? +(row[g] * 100 / t).toFixed(1) : 0; };
+  rsChart("qsLevel").setOption({
+    aria: {enabled: true}, animationDuration: 500,
+    grid: {left: 8, right: 12, top: 2, bottom: 2, containLabel: true},
+    tooltip: {...rsTip(), trigger: "axis", axisPointer: {type: "none"},
+              formatter: ps => `<b>${ps[0].axisValue}</b><br>` + ps.map(p => `${p.marker}${p.seriesName} ${p.value}%`).join("<br>")},
+    xAxis: rsAxis({type: "value", max: 100, show: false}),
+    yAxis: rsAxis({type: "category", splitLine: {show: false}, data: lv.map(r => `Lv${r.level}`), axisLabel: {color: RS.ink, fontSize: 12}}),
+    series: groups.map((g, i) => ({name: g, type: "bar", stack: "l", barWidth: 16, color: QS_COLOR[g],
+      data: lv.map(r => pct(r, g)),
+      itemStyle: {borderRadius: i === 0 ? [8, 0, 0, 8] : i === groups.length - 1 ? [0, 8, 8, 0] : 0, borderColor: "#fff", borderWidth: 1},
+      label: i === 0 ? {show: true, position: "insideLeft", color: "#fff", fontSize: 11, fontWeight: 700, formatter: p => p.value >= 12 ? `답변 ${Math.round(p.value)}%` : ""} : {show: false}})),
+  }, true);
+
+  // 6) 최근 막힌 질문 (가명 질문 · 이유)
+  document.getElementById("qsRecent").innerHTML = d.recent.length ? d.recent.map(r => `<div class="qs-row">
+      <span class="qs-time">${esc(r.at.slice(5, 16).replace("T", " "))}</span>
+      <span class="qs-who">${esc(r.user_id)} · Lv${r.level}</span>
+      <span class="qs-q">${esc(r.query)}</span>
+      <span class="qs-why">${esc(r.reason)}</span></div>`).join("")
+    : '<div class="rs-empty">막힌 질문이 없어요</div>';
+}
+
+
+/* ══ 인물 정리 · 쉬운 모드 ══
+   헷갈리는 이름을 '질문 하나씩'으로 보여 준다. 판단은 기존 API 를 그대로 부른다:
+   같은 사람 → /person-desk/merge, 다른 사람 → /person-desk/confirm, 되돌리기 → /person-desk/undo.
+   식별자는 값을 보여 주지 않고 '같다/다르다'만 보여 준다 (토큰이 같으면 같은 값). */
+const PQ_SLOTS = ["PHONE_NUMBER", "RESIDENT_REGISTRATION_NUMBER", "EMAIL", "ACCOUNT_NUMBER", "CARD_NUMBER"];   // 사람을 가르는 식별자
+const PQ_ROLE = {customer: "고객", employee: "직원", agent: "상담원", staff_contact: "담당자", guardian: "대리인·보호자", unknown: "미확인"};
+let _pqMode = "easy";                                                             // 지금 모드
+let _pq = {names: [], idx: 0, token: null, data: null, skip: new Set(), done: 0, bulk: [], more: false};
+let _pqToastTimer = null;
+
+function pqSetMode(m){                                                            // 쉬운 모드 ↔ 자세히 모드
+  _pqMode = m;
+  document.querySelectorAll("#pqMode button").forEach(b => b.classList.toggle("on", b.dataset.m === m));
+  document.getElementById("pqEasy").hidden = m !== "easy";
+  document.getElementById("deskDetail").hidden = m !== "detail";
+  if(m === "detail" && _pq.token && typeof openDeskName === "function" && _restoreMode) openDeskName(_pq.token);   // 보던 이름을 자세히 열기
+}
+
+async function pqTabCount(){                                                      // 탭 옆 '남은 이름 수' (숫자만, 원문 보기 없이도)
+  try {
+    const r = await fetch("/api/admin/person-stats");
+    if(!r.ok) return;
+    const n = (await r.json()).desk.names;
+    const el = document.getElementById("deskTabCount");
+    el.hidden = !n; el.textContent = n;
+  } catch(e){}
+}
+
+async function pqStart(){                                                         // 쉬운 모드 시작: 이름 목록 → 첫 질문
+  pqSetMode(_pqMode);
+  const box = document.getElementById("pqEasy");
+  box.innerHTML = '<div class="pq-empty">정리할 이름을 불러오는 중…</div>';
+  try {
+    const [r1, r2] = await Promise.all([fetch("/api/admin/person-desk/names?view=ambiguous"), fetch("/api/admin/person-desk/names?view=open")]);
+    if(!r1.ok) throw new Error(r1.status);
+    const items = (await r1.json()).items;
+    items.sort((a, b) => a.candidates - b.candidates || a.open_rows - b.open_rows || a.name.localeCompare(b.name, "ko"));   // 쉬운 것(후보 적은 이름)부터
+    _pq.names = items; _pq.idx = 0;
+    _pq.bulk = r2.ok ? (await r2.json()).items.filter(i => i.bulk_ok).map(i => i.token) : [];
+  } catch(e){
+    box.innerHTML = '<div class="pq-empty">목록을 불러오지 못했어요. 원문 보기가 켜져 있는지 확인해 주세요.</div>'; return;
+  }
+  const el = document.getElementById("deskTabCount"); el.hidden = !_pq.names.length; el.textContent = _pq.names.length;
+  await pqNext(false);
+}
+
+function pqOpenCards(d){                                                          // 아직 정하지 않은 후보 (확정 연결·관리자 결정 없음)
+  return d.cards.filter(c => !c.reg_id && !c.manual && !_pq.skip.has(d.token + "|" + c.key));
+}
+
+async function pqNext(advance){                                                   // 다음 질문 찾기 (같은 이름에 남았으면 그 이름부터)
+  if(advance) _pq.idx++;
+  while(_pq.idx < _pq.names.length){
+    const tok = _pq.names[_pq.idx].token;
+    const r = await fetch("/api/admin/person-desk/name?token=" + encodeURIComponent(tok));
+    if(r.ok){
+      const d = await r.json();
+      if(pqOpenCards(d).length && d.cards.length > 1){ _pq.token = tok; _pq.data = d; _pq.more = false; pqRender(); return; }
+    }
+    _pq.idx++;                                                                    // 이 이름은 질문이 없으면 다음 이름
+  }
+  _pq.token = null; _pq.data = null; pqRender();                                  // 다 끝남
+}
+
+function pqCompare(d, x, o){                                                      // 두 후보 비교: 같은 식별자·충돌·부서·규칙
+  const lab = t => deskLabel(t);
+  const xs = x.identifiers.map(i => i.token), os = o.identifiers.map(i => i.token);
+  const shared = xs.filter(t => os.includes(t) && PQ_SLOTS.includes(lab(t)));    // 같은 값을 가진 식별자
+  const rx = xs.filter(t => lab(t) === "RESIDENT_REGISTRATION_NUMBER"), ro = os.filter(t => lab(t) === "RESIDENT_REGISTRATION_NUMBER");
+  const rrnClash = rx.length && ro.length && !rx.some(t => ro.includes(t));       // 주민번호가 서로 다름 → 합칠 수 없음
+  const deptDiff = x.depts.length && o.depts.length && !x.depts.some(v => o.depts.includes(v));
+  const ev = {};                                                                  // person_id → 판정 근거 (문서별 행에서 모음)
+  d.docs.forEach(doc => doc.rows.forEach(r => { ev[r.person_id] = r.evidence; }));
+  const rules = new Set();
+  x.person_ids.forEach(p => Object.entries((ev[p] || {}).not_same_as || {}).forEach(([q, code]) => { if(o.person_ids.includes(q)) rules.add(code); }));
+  const score = shared.length * 10 - (rrnClash ? 20 : 0) - rules.size * 4 - (deptDiff ? 3 : 0) + (o.reg_id ? 1 : 0) + Math.log2(1 + o.docs.length);
+  let hint;                                                                       // 사람이 읽는 한 줄 힌트
+  if(rrnClash) hint = {k: "no", t: "주민등록번호가 서로 달라요. 같은 사람으로 합칠 수 없어요."};
+  else if(shared.length) hint = {k: "yes", t: `같은 ${[...new Set(shared.map(t => DESK_LABEL[lab(t)] || lab(t)))].join("·")}가 두 사람에게 있어요. 같은 사람일 가능성이 높아요.`};
+  else if(rules.size) hint = {k: "no", t: `적재할 때 규칙(${[...rules].join(", ")})이 다른 사람으로 봤어요. 다른 사람일 가능성이 높아요.`};
+  else if(deptDiff) hint = {k: "no", t: `부서가 달라요 (${x.depts.join(", ")} / ${o.depts.join(", ")}). 다른 사람일 가능성이 높아요.`};
+  else hint = {k: "na", t: "판단할 근거가 부족해요. 아래 문서 내용을 보고 정해 주세요."};
+  return {shared, rrnClash, deptDiff, rules: [...rules], score, hint};
+}
+
+function pqJosa(word, a, b){                                                       // 받침 있으면 a(은·과), 없으면 b(는·와)
+  const ch = (word || "").trim().slice(-1).charCodeAt(0);
+  return ch >= 0xAC00 && ch <= 0xD7A3 && (ch - 0xAC00) % 28 ? a : b;
+}
+function pqWho(c){                                                                // '직원 · 콜센터운영팀'
+  const role = c.roles.map(r => PQ_ROLE[r] || r).join("·");
+  return role + (c.depts.length ? " · " + c.depts.join(", ") : "");
+}
+
+function pqSnippet(d, doc){                                                       // 문서에서 이 이름이 나온 줄 하나 (토큰은 [전화] 같은 이름표로)
+  const lines = doc.text.split("\n");
+  const line = lines.find(l => l.includes(d.token)) || "";
+  const at = line.indexOf(d.token), from = Math.max(0, at - 60), part = line.slice(from, at + d.token.length + 80);
+  const names = Object.fromEntries(doc.people.map(p => [p.name_token, p.name]));
+  let html = "", last = 0;
+  part.replace(/<([A-Z_]+)_[0-9a-f]+>/g, (m, label, i) => {                       // 토큰 자리를 바꿔 끼우면서 나머지는 이스케이프
+    html += esc(part.slice(last, i));
+    if(m === d.token) html += `<mark>${esc(d.name)}</mark>`;
+    else if(label === "PERSON") html += `<span class="pq-tok">${esc(names[m] || "다른 이름")}</span>`;
+    else html += `<span class="pq-tok">${esc(DESK_LABEL[label] || label)}</span>`;
+    last = i + m.length; return m;
+  });
+  html += esc(part.slice(last));
+  return `${from > 0 ? "… " : ""}${html}${at + d.token.length + 80 < line.length ? " …" : ""}`;
+}
+
+function pqCell(x, o, slot){                                                      // 비교 표 한 칸: 같음 / 다름 / 있음 / 없음
+  const xt = x.identifiers.filter(i => i.label === slot).map(i => i.token), ot = o.identifiers.filter(i => i.label === slot).map(i => i.token);
+  if(xt.length && ot.length) return xt.some(t => ot.includes(t)) ? ["same", "✓ 같은 값", "✓ 같은 값"] : ["diff", "다른 값", "다른 값"];
+  return ["", xt.length ? "있음" : "없음", ot.length ? "있음" : "없음"];
+}
+
+function pqRender(){
+  const box = document.getElementById("pqEasy"), total = _pq.names.length;
+  const left = _pq.names.slice(_pq.idx).reduce((a, n) => a + n.open_rows, 0);
+  document.getElementById("pqProgress").innerHTML = total
+    ? `<div class="pq-ptxt">헷갈리는 이름 <b>${total}</b>개 중 <b>${Math.min(_pq.idx + (_pq.data ? 1 : 0), total)}</b>번째 · 이번에 정한 것 <b>${_pq.done}</b>개 · 남은 판단 약 <b>${left}</b>개</div>
+       <div class="pq-bar"><i style="width:${Math.round(_pq.idx * 100 / total)}%"></i></div>` : "";
+  const bulk = _pq.bulk.length ? `<div class="pq-bulk"><span>후보가 1명뿐인 이름 <b>${_pq.bulk.length}</b>개는 고민할 것 없이 한 번에 확정할 수 있어요.</span>
+      <button class="btn-primary" onclick="pqBulk()">한 번에 확정</button></div>` : "";
+  const d = _pq.data;
+  if(!d){
+    box.innerHTML = bulk + `<div class="pq-done"><div class="pq-done-ic">✓</div><h3>지금 정할 이름이 없어요</h3>
+      <p>${_pq.done ? `이번에 ${_pq.done}개를 정했어요. ` : ""}건너뛴 질문은 다시 들어오거나 자세히 모드에서 볼 수 있어요.</p>
+      <button onclick="_pq.skip.clear(); pqStart()">건너뛴 것 다시 보기</button></div>`;
+    return;
+  }
+  const x = pqOpenCards(d)[0];
+  const others = d.cards.filter(c => c.key !== x.key).map(o => ({o, cmp: pqCompare(d, x, o)})).sort((a, b) => b.cmp.score - a.cmp.score);
+  const xDocs = d.docs.filter(doc => doc.rows.some(r => x.person_ids.includes(r.person_id))).slice(0, 2);
+  const snips = xDocs.map(doc => `<div class="pq-snip"><div class="pq-snip-h">${esc(doc.doc_id)} · ${esc(doc.doc_type)}</div><div class="pq-snip-b">${pqSnippet(d, doc)}</div></div>`).join("");
+  const meTxt = `${d.name} ${pqWho(x)}`.trim();                                   // 조사를 붙일 마지막 글자 기준
+  const me = `<span class="pq-x">${esc(d.name)} <small>${esc(pqWho(x))}</small></span>${pqJosa(meTxt, "은", "는")}`;
+  const memo = `<input type="text" id="pqMemo" class="pq-memo" maxlength="120" placeholder="메모 (선택) · 정리 기록에 같이 남아요">`;
+  let main;
+  if(others.length === 1){                                                        // 후보가 둘이면: 예 / 아니오 질문
+    const {o, cmp} = others[0];
+    const rows = [["역할 · 부서", pqWho(x) || "-", pqWho(o) || "-", cmp.deptDiff ? "diff" : ""],
+      ...PQ_SLOTS.map(sl => { const [k, a, b] = pqCell(x, o, sl); return [DESK_LABEL[sl] || sl, a, b, k]; }).filter(r => r[1] !== "없음" || r[2] !== "없음"),
+      ["나온 문서", `${x.docs[0]}${x.docs.length > 1 ? ` 외 ${x.docs.length - 1}건` : ""}`, `${o.docs[0]}${o.docs.length > 1 ? ` 외 ${o.docs.length - 1}건` : ""}`, ""]];
+    const oWho = pqWho(o) || (o.reg_id ? "확정된 사람" : "다른 후보");
+    const sameFirst = cmp.hint.k !== "no";                                          // 힌트가 '다른 사람'이면 그 버튼을 진하게
+    main = `<h3 class="pq-q">이 문서의 ${me}<br><span class="pq-o">${esc(d.name)} <small>${esc(oWho)}</small></span>${pqJosa(oWho, "과", "와")} 같은 사람인가요?</h3>
+      <div class="pq-cmp"><div></div><div class="h x">이 문서의 ${esc(d.name)}</div><div class="h o">${o.reg_id ? "이미 확정된" : "다른"} ${esc(d.name)}</div>
+        ${rows.map(([k, a, b, c]) => `<div class="k">${esc(k)}</div><div class="${c}">${esc(a)}</div><div class="${c}">${esc(b)}</div>`).join("")}</div>
+      <div class="pq-hint ${cmp.hint.k}">${esc(cmp.hint.t)}</div>${snips}${memo}
+      <div class="pq-btns">
+        <button class="${sameFirst ? "btn-primary" : ""}" ${cmp.rrnClash ? "disabled title='주민등록번호가 달라 합칠 수 없어요'" : ""} onclick="pqSame('${esc(x.key)}','${esc(o.key)}')">같은 사람이에요</button>
+        <button class="${sameFirst ? "" : "btn-primary"}" onclick="pqDiff('${esc(x.key)}')">다른 사람이에요</button>
+        <button class="ghost" onclick="pqSkip('${esc(x.key)}')">잘 모르겠어요</button></div>`;
+  } else {                                                                        // 후보가 여럿이면: 누구와 같은지 고르기
+    const show = _pq.more ? others : others.slice(0, 3);
+    main = `<h3 class="pq-q">이 문서의 ${me}<br>아래 ${esc(d.name)} 중 누구와 같은 사람인가요?</h3>${snips}
+      <div class="pq-opts">${show.map(({o, cmp}, i) => `<div class="pq-opt${i === 0 && cmp.hint.k === "yes" ? " best" : ""}">
+          <div class="pq-opt-m"><b>${esc(d.name)}</b> <span>${esc(pqWho(o) || "역할 미확인")}</span> · 문서 ${o.docs.length}건${o.reg_id ? " · 확정됨" : ""}
+            <div class="pq-hint ${cmp.hint.k} sm">${esc(cmp.hint.t)}</div></div>
+          <button ${cmp.rrnClash ? "disabled" : ""} onclick="pqSame('${esc(x.key)}','${esc(o.key)}')">이 사람과 같아요</button></div>`).join("")}
+        ${!_pq.more && others.length > 3 ? `<button class="pq-more" onclick="_pq.more=true;pqRender()">나머지 ${others.length - 3}명 더 보기</button>` : ""}</div>
+      ${memo}<div class="pq-btns"><button onclick="pqDiff('${esc(x.key)}')">아무와도 다른 사람이에요</button>
+        <button class="ghost" onclick="pqSkip('${esc(x.key)}')">잘 모르겠어요</button></div>`;
+  }
+  box.innerHTML = bulk + `<div class="pq-card"><div class="pq-meta">질문 · ${esc(d.name)} · 같은 이름 ${d.cards.length}명 중 아직 안 정한 사람 ${pqOpenCards(d).length}명
+      <a onclick="pqSetMode('detail')">문서 전체는 자세히 모드에서 →</a></div>${main}
+      <p class="pq-foot">누른 뒤 바로 되돌릴 수 있어요 · 모든 결정은 정리 기록에 남아요</p></div>`;
+}
+
+async function pqPost(url, body, msg){                                            // 판단 보내기 + 되돌리기 알림
+  const r = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+  const j = await r.json().catch(() => ({}));
+  if(!r.ok){ showAdminToast(j.detail || "저장하지 못했어요.", "fail"); return false; }
+  _pq.done++;
+  pqToast(msg);
+  return true;
+}
+function pqMemo(def){ const v = (document.getElementById("pqMemo")?.value || "").trim(); return v ? `${def} - ${v}` : def; }
+async function pqSame(xKey, oKey){
+  if(await pqPost("/api/admin/person-desk/merge", {name_token: _pq.token, keys: [xKey, oKey], note: pqMemo("쉬운 모드: 같은 사람으로 판단")}, "같은 사람으로 합쳤어요"))
+    await pqNext(false);
+}
+async function pqDiff(xKey){
+  if(await pqPost("/api/admin/person-desk/confirm", {name_token: _pq.token, key: xKey, note: pqMemo("쉬운 모드: 다른 사람으로 판단")}, "다른 사람으로 확정했어요"))
+    await pqNext(false);
+}
+function pqSkip(xKey){                                                            // 이번에는 건너뛰기 (서버에는 아무것도 안 씀)
+  const keys = _pq.data.cards.length === 2 ? _pq.data.cards.map(c => c.key) : [xKey];   // 둘뿐이면 같은 쌍을 거꾸로 또 묻지 않게 둘 다
+  keys.forEach(k => _pq.skip.add(_pq.token + "|" + k));
+  pqNext(false);
+}
+async function pqBulk(){
+  if(!confirm(`후보가 1명뿐인 이름 ${_pq.bulk.length}개를 한 번에 확정할까요? 되돌리기로 한 번에 취소할 수 있어요.`)) return;
+  if(await pqPost("/api/admin/person-desk/confirm-bulk", {name_tokens: _pq.bulk, note: "쉬운 모드: 후보 1명인 이름 한 번에 확정"}, `${_pq.bulk.length}개 이름을 확정했어요`)){
+    _pq.bulk = []; pqRender();
+  }
+}
+function pqToast(msg){                                                            // 아래쪽 알림 + 되돌리기 (8초)
+  let t = document.getElementById("pqToast");
+  if(!t){ t = document.createElement("div"); t.id = "pqToast"; t.className = "pq-toast"; document.body.appendChild(t); }
+  t.innerHTML = `<span>${esc(msg)}</span><button onclick="pqUndo()">되돌리기</button>`;
+  t.classList.add("on"); clearTimeout(_pqToastTimer);
+  _pqToastTimer = setTimeout(() => t.classList.remove("on"), 8000);
+}
+async function pqUndo(){
+  document.getElementById("pqToast").classList.remove("on");
+  const r = await fetch("/api/admin/person-desk/undo", {method: "POST"});
+  if(!r.ok){ showAdminToast("되돌릴 작업이 없어요.", "fail"); return; }
+  _pq.done = Math.max(0, _pq.done - 1);
+  showAdminToast("되돌렸어요.", "ok");
+  _pq.idx = Math.max(0, _pq.idx); await pqStart();                               // 목록을 새로 불러와 다시 시작
 }
