@@ -1937,6 +1937,8 @@ from service.person_desk import make_router as _make_person_desk_router   # 이�
 app.include_router(_make_person_desk_router(admin_reveal_required))       # 보안 관리자 + 원문 보기 켜짐 (이름 원문을 보여 주는 화면)
 from service import doc_type_desk                                                 # 새 문서 종류 등록·수정·취소 (is_admin 전용)
 app.include_router(doc_type_desk.make_router(admin_required, POLICY))
+from service import dashboard_summary                                             # 대시보드 '창구 한눈에' 집계 (숫자만)
+app.include_router(dashboard_summary.make_router(admin_required, lambda: doc_type_desk.current_policy(POLICY)))
 
 # ═══ HMAC 키 교체 (설계 문서 'HMAC 키 교체 설계안' 3단계). 작업 관리는 service/key_rotation.py ═══
 from service import key_rotation
