@@ -10,6 +10,10 @@ cd "$REPO_DIR"
 
 PROJECT="pii_starter"
 COMPOSE_FILE="infra/compose.yaml"
+COMPOSE_ARGS=(-f "$COMPOSE_FILE")
+if [[ -f certs/db.key && -f certs/db.crt ]]; then      # DB 연결 암호화 (infra/https_setup.md)
+    COMPOSE_ARGS+=(-f infra/compose.ssl.yaml)
+fi
 ENV_FILE=".env"
 
 echo "=========================================="
@@ -25,19 +29,19 @@ fi
 echo "=========================================="
 echo " 1. 컨테이너 + 볼륨 삭제"
 echo "=========================================="
-docker compose -p "$PROJECT" --env-file "$ENV_FILE" -f "$COMPOSE_FILE" down -v
+docker compose -p "$PROJECT" --env-file "$ENV_FILE" "${COMPOSE_ARGS[@]}" down -v
 
 echo "=========================================="
 echo " 2. DB 컨테이너 재생성 (스키마·계정 초기화)"
 echo "=========================================="
-docker compose -p "$PROJECT" --env-file "$ENV_FILE" -f "$COMPOSE_FILE" up -d --wait
+docker compose -p "$PROJECT" --env-file "$ENV_FILE" "${COMPOSE_ARGS[@]}" up -d --wait
 
 echo "=========================================="
 echo " 3. 추가 권한 스크립트 실행"
 echo "=========================================="
-docker compose -p "$PROJECT" --env-file "$ENV_FILE" -f "$COMPOSE_FILE" \
+docker compose -p "$PROJECT" --env-file "$ENV_FILE" "${COMPOSE_ARGS[@]}" \
     exec -T db bash /docker-entrypoint-initdb.d/06_grants.sh
-docker compose -p "$PROJECT" --env-file "$ENV_FILE" -f "$COMPOSE_FILE" \
+docker compose -p "$PROJECT" --env-file "$ENV_FILE" "${COMPOSE_ARGS[@]}" \
     exec -T db bash /docker-entrypoint-initdb.d/08_admin_grants.sh
 
 echo "=========================================="

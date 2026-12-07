@@ -46,9 +46,19 @@ if [[ -d "${VENV}" ]]; then
         sleep 2
     fi
 
-    nohup python -m uvicorn service.app:app \
-        --host 0.0.0.0 --port 8000 \
-        > outputs/uvicorn.log 2>&1 &
+    # certs/app.key·app.crt 가 있으면 HTTPS(8443), 없으면 기존대로 HTTP(8000)
+    if [[ -f certs/app.key && -f certs/app.crt ]]; then
+        nohup python -m uvicorn service.app:app \
+            --host 0.0.0.0 --port 8443 \
+            --ssl-keyfile certs/app.key --ssl-certfile certs/app.crt \
+            > outputs/uvicorn.log 2>&1 &
+        echo "HTTPS 모드: https://<앱 서버 주소>:8443"
+    else
+        nohup python -m uvicorn service.app:app \
+            --host 0.0.0.0 --port 8000 \
+            > outputs/uvicorn.log 2>&1 &
+        echo "HTTP 모드 (certs/app.key 없음): http://<앱 서버 주소>:8000"
+    fi
 
     echo "uvicorn 시작됨 (PID: $!)"
     echo "로그: outputs/uvicorn.log"

@@ -10,6 +10,10 @@ cd "$REPO_DIR"
 
 PROJECT="pii_starter"
 COMPOSE_FILE="infra/compose.yaml"
+COMPOSE_ARGS=(-f "$COMPOSE_FILE")
+if [[ -f certs/db.key && -f certs/db.crt ]]; then      # DB 연결 암호화 (infra/https_setup.md)
+    COMPOSE_ARGS+=(-f infra/compose.ssl.yaml)
+fi
 ENV_FILE=".env"
 BACKUP_DIR="backups"
 TIMESTAMP=$(date '+%Y%m%d_%H%M%S')
@@ -29,7 +33,7 @@ echo " DB: ${DB_NAME} (user: ${DB_USER})"
 echo " 저장: ${BACKUP_FILE}"
 echo "=========================================="
 
-docker compose -p "$PROJECT" --env-file "$ENV_FILE" -f "$COMPOSE_FILE" \
+docker compose -p "$PROJECT" --env-file "$ENV_FILE" "${COMPOSE_ARGS[@]}" \
     exec -T db pg_dump -U "$DB_USER" "$DB_NAME" \
     | gzip > "$BACKUP_FILE"
 
