@@ -386,8 +386,9 @@ def _answer(masked_q, q_tokens, docs, meta, history=None):
     result = _rechecked(result, "withheld" if withheld else "answered")
     blocked = (result["recheck"] or {}).get("action") == "blocked"   # 출력 재검사로 막힌 경우는 재질문 대상이 아님
     if withheld and not blocked:                   # CLR-09 문서는 찾았지만 요청한 정보가 없음
-        result["answer"] += "\n\n" + clarify.withheld_hint(len(result["docs"]))   # 무엇을 보충할지 덧붙인다
+        result["answer"] += "\n\n" + clarify.withheld_hint()   # 무엇을 보충할지 덧붙인다
         result["clarify_code"] = "withheld"        # 화면에서 '조건 확인 필요'로 표시
+        result["docs"] = []                        # 근거가 되지 못한 문서는 보여 주지 않는다 (too_vague·keyword_miss 와 같은 방식)
     elif split and not blocked and result["answer"]:   # 답변을 냈으면 화면에도 보이도록 답변 끝에 안내를 붙인다
         result["answer"] += "\n\n" + PERSON_SPLIT_NOTICE
     return result
