@@ -388,7 +388,7 @@ def _search_masked(query, k, conn, with_meta, dict_on, masked_q, q_tokens, q_rec
                 meta["empty_reason"] = _name_reason(cur, empty, candidate_roles, scope)   # CLR-03(이름 없음) / CLR-04(역할 불일치)
                 return (masked_q, q_tokens, [], meta) if with_meta else (masked_q, q_tokens, [])
             allowed = set(person_tokens)
-            pool = max(k * 3, ROLE_POOL) if wanted else k * 3
+            pool = max(k * 3, ROLE_POOL)
             where, params = [], [vec]
             token_where, token_params = [], []     # 0건일 때 원인을 가리려고 토큰 조건을 따로 보관
             scope_where, scope_params = [], []     # 권한 범위 (원인 진단에도 같은 범위를 쓴다)
@@ -414,16 +414,13 @@ def _search_masked(query, k, conn, with_meta, dict_on, masked_q, q_tokens, q_rec
                 # 지역도 토큰처럼 '같은 문서의 어느 청크든' 가지고 있으면 통과 (REG-30·31)
                 where.append(REGION_SQL)
                 params.append(regions)
-            if where:
-                sql = f"""WITH cand AS MATERIALIZED (
+            where_clause = f"WHERE {' AND '.join(where)}" if where else ""
+            sql = f"""WITH cand AS MATERIALIZED (
                     SELECT doc_id, chunk_id, masked_text, tokens, embedding <=> %s AS dist
                     FROM rag.chunks AS chunks
-                    WHERE {" AND ".join(where)}
+                    {where_clause}
                 )
                 SELECT doc_id, chunk_id, masked_text, tokens, dist FROM cand ORDER BY dist LIMIT %s"""
-            else:
-                sql = """SELECT doc_id, chunk_id, masked_text, tokens, embedding <=> %s AS dist
-                         FROM rag.chunks AS chunks ORDER BY dist LIMIT %s"""
             params.append(pool)
             cur.execute(sql, tuple(params))
             hits = cur.fetchall()
@@ -454,9 +451,9 @@ def _search_masked(query, k, conn, with_meta, dict_on, masked_q, q_tokens, q_rec
                 if docs and not kept and meta["excluded"]:   # 문서는 있었는데 역할이 달라 전부 빠짐
                     meta["empty_reason"] = "role"            # CLR-04
                 docs = kept
-            if not q_tokens and not reg_id and docs:          # 토큰 없는 주제 질문만 키워드 일치를 따진다 (토큰 질문은 토큰 필터가 근거)
-                meta["keyword_miss"] = _keyword_miss(q_terms, docs[:k])   # CLR-07 문서 어디에도 질문 키워드가 없음
-            docs = _apply_threshold(_apply_bm25(masked_q, docs[:k]))
+            docs = _apply_threshold(_apply_bm25(masked_q, docs))[:k]
+            if not q_tokens and not reg_id and docs:
+                meta["keyword_miss"] = _keyword_miss(q_terms, docs)
             _expand_docs(cur, docs)                         # 순위가 정해진 뒤 LLM 입력을 문서 전체로 넓힌다 (DB 는 읽기만)
             log.info("검색 완료: 결과 %d건, empty_reason=%s", len(docs), meta.get("empty_reason") or "없음")
             return (masked_q, q_tokens, docs, meta) if with_meta else (masked_q, q_tokens, docs)
@@ -611,10 +608,7 @@ def _keyword_miss(q_terms, docs):
     terms = clarify.condition_free_terms(q_terms)   # 막연한 말·지역 이름·역할 말을 뺀 키워드
     if not terms:                                   # 볼 키워드가 없으면 판단하지 않는다
         return False                                # (CLR-08 이 따로 처리)
-    threshold = float(config.env("KEYWORD_MISS_THRESHOLD", "0.35"))
-    if docs and docs[0].get("score", 0) >= threshold:
-        return False
-    return not any(terms & extract_terms(d["masked_text"]) for d in docs)   # 한 문서라도 겹치면 False
+    return not any(terms & extract_terms(d["masked_text"] + " " + d.get("doc_type", "")) for d in docs)
 
 
 # ---------------------------------------------------------------- BM25 하이브리드 + 상위 문서 재정렬
@@ -666,8 +660,7 @@ def _apply_bm25(masked_q, docs):
             d["score"] = d["score"] + weight * d["bm25"] / max_bm25
     if _bm25_cutoff_on() and max_bm25 > 0:
         kept = [d for d in docs if scores.get(d["doc_id"], 0) > 0]
-        min_keep = _bm25_min_keep()
-        if len(kept) >= min_keep:
+        if kept:
             docs = kept
     return sorted(docs, key=lambda d: -d["score"])
 
